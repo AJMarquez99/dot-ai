@@ -17,10 +17,16 @@ function records(text) {
   return recs;
 }
 
+// Trimmed by hand: a pattern like /[ \t]+$/ is quadratic on a long run of blanks.
+const isBlank = (c) => c === ' ' || c === '\t';
+
 function norm(rec, i) {
   let l = rec.replace(/\r$/, '');
   if (i === 0 && l.startsWith(BOM)) l = l.slice(BOM.length);
-  return l.replace(/^[ \t]+|[ \t]+$/g, '');
+  let from = 0, to = l.length;
+  while (from < to && isBlank(l[from])) from++;
+  while (to > from && isBlank(l[to - 1])) to--;
+  return l.slice(from, to);
 }
 
 function scanBlocks(text, begin, end) {

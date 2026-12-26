@@ -252,19 +252,27 @@ codex_target() {
 # order, same state machine). On success prints the pair count so inject() can
 # warn about duplicate blocks.
 BOM=$(printf '\357\273\277')
-block_ok() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '{l=$0; sub(/\r$/,"",l); if (NR==1 && index(l,bom)==1) l=substr(l,4); gsub(/^[ \t]+|[ \t]+$/,"",l)} l==b {if(inb){bad=1; exit} inb=1; next} l==e {if(!inb){bad=1; exit} inb=0; n++} END{if (bad||inb||n==0) exit 1; print n}' "$1"; }
+# For all three awk programs, which pass -v bom: norm() is the record without a
+# trailing CR, a BOM (first record only) and leading blanks, and is() compares it with
+# a marker, allowing trailing blanks. Trimming those with /[ \t]+$/ would be quadratic.
+# shellcheck disable=SC2016  # $0 is awk's
+AWK_LIB='
+  function norm(rec,   l) { l=$0; sub(/\r$/,"",l); if (rec==1 && index(l,bom)==1) l=substr(l,4); sub(/^[ \t]+/,"",l); return l }
+  function is(l, m) { return substr(l,1,length(m))==m && substr(l,length(m)+1) ~ /^[ \t]*$/ }
+'
+block_ok() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" "$AWK_LIB"'{l=norm(NR)} is(l,b) {if(inb){bad=1; exit} inb=1; next} is(l,e) {if(!inb){bad=1; exit} inb=0; n++} END{if (bad||inb||n==0) exit 1; print n}' "$1"; }
 
 # Print $1's rules version if it is newer than $2's (the shipped block): the highest
 # exact `<!-- .ai-version x.y.z -->` line inside each file's blocks, compared as
 # numbers. Only for files block_ok accepts. Mirrors version-line.js.
-newer_rules() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '
+newer_rules() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" "$AWK_LIB"'
   function gt(x, y,   p, q, i) { split(x,p,"."); split(y,q,"."); for (i=1;i<=3;i++) if (p[i]+0 != q[i]+0) return (p[i]+0 > q[i]+0); return 0 }
   FNR==1 {f++; inb=0}
-  {l=$0; sub(/\r$/,"",l); if (FNR==1 && index(l,bom)==1) l=substr(l,4); gsub(/^[ \t]+|[ \t]+$/,"",l)}
-  l==b {inb=1; next}
-  l==e {inb=0; next}
-  inb && l ~ /^<!-- \.ai-version [0-9]+\.[0-9]+\.[0-9]+ -->$/ {
-    sub(/^<!-- \.ai-version /,"",l); sub(/ -->$/,"",l); if (!(f in v) || gt(l,v[f])) v[f]=l
+  {l=norm(FNR)}
+  is(l,b) {inb=1; next}
+  is(l,e) {inb=0; next}
+  inb && l ~ /^<!-- \.ai-version [0-9]+\.[0-9]+\.[0-9]+ -->[ \t]*$/ {
+    sub(/^<!-- \.ai-version /,"",l); sub(/ -->.*$/,"",l); if (!(f in v) || gt(l,v[f])) v[f]=l
   }
   END { if ((1 in v) && (!(2 in v) || gt(v[1],v[2]))) print v[1] }
 ' "$1" "$2"; }
@@ -292,10 +300,10 @@ inject() {
       return 0
     fi
     tmp=$(mktemp)
-    LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bf="$bf" -v bom="$BOM" '
-      { l=$0; sub(/\r$/, "", l); hb=0; if (NR==1 && index(l,bom)==1) { l=substr(l,4); hb=1 }; gsub(/^[ \t]+|[ \t]+$/, "", l) }
-      l==b {if (hb) printf "%s", bom; while ((getline line < bf) > 0) print line; close(bf); skip=1; next}
-      l==e {skip=0; next}
+    LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bf="$bf" -v bom="$BOM" "$AWK_LIB"'
+      {l=norm(NR)}
+      is(l,b) {if (NR==1 && index($0,bom)==1) printf "%s", bom; while ((getline line < bf) > 0) print line; close(bf); skip=1; next}
+      is(l,e) {skip=0; next}
       skip!=1 {print}
     ' "$target" > "$tmp"
     if cmp -s "$tmp" "$target"; then

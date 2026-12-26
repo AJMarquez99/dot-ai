@@ -1021,6 +1021,24 @@ linked_layer_case() {
   pass "linked .ai"
 }
 
+# Very long lines of blanks take no time, and are handled as before.
+long_line_case() {
+  a=$(mktemp -d); b=$(mktemp -d)
+  blanks=$(awk 'BEGIN { s = " "; while (length(s) < 400000) s = s s; print s "x" }')
+  for d in "$a" "$b"; do
+    { printf 'a%s\n%s\n' "$blanks" "$blanks"
+      printf '<!-- BEGIN .ai-convention -->\nOLD%s\n<!-- END .ai-convention -->%s\nKEEP\n' "$blanks" "${blanks%x}"; } > "$d/CLAUDE.md"
+  done
+  start=$(date +%s)
+  ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 ) || fail "long lines: install.sh failed"
+  took=$(($(date +%s) - start)); [ "$took" -le 5 ] || fail "long lines: install.sh took $took s"
+  ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans >/dev/null 2>&1 ) || fail "long lines: cli.js failed"
+  cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "long lines: installers differ"
+  grep -qF 'OLD' "$a/CLAUDE.md" && fail "long lines: block not updated"
+  rm -rf "$a" "$b"
+  pass "long lines"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -1109,4 +1127,5 @@ bad_download_case
 empty_result_case
 engines_case
 linked_layer_case
+long_line_case
 printf 'ALL PASS\n'
