@@ -14,14 +14,19 @@ const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 // Empty when git can't answer in time.
 function commitDays(dir) {
   const days = new Map();
-  const r = git(['-c', 'core.quotePath=false', 'log', '--format=%x00%ct', '--name-only', '--relative', '--', '.'],
+  const r = git(['-c', 'log.showSignature=false', 'log', '-z', '--format=%x00%ct', '--name-only', '--relative', '--', '.'],
     dir, undefined, GIT_LOG_LIMIT_MS);
   if (r.status !== 0) return days;
+  // Per commit: NUL, time, NUL, newline, then its names, each ending in NUL. So an
+  // empty field comes before each time, and never before a name.
+  const fields = r.out.split('\0');
   let day = null;
-  for (const line of r.out.split('\n')) {
-    if (line.startsWith('\0')) day = utcDay(Number(line.slice(1)) * 1000);
-    else if (line && day && !(days.get(line) >= day)) days.set(line, day);
-  }
+  fields.forEach((field, i) => {
+    if (!field) return;
+    if (fields[i - 1] === '') { day = utcDay(Number(field) * 1000); return; }
+    const name = field.replace(/^\n/, '');
+    if (!(days.get(name) >= day)) days.set(name, day);
+  });
   return days;
 }
 

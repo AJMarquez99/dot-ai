@@ -3,17 +3,19 @@
 const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
-const { today, daysBetween } = require('../lib/dates');
+const { today, daysBetween, isRealDate } = require('../lib/dates');
 
 const DATED = /^_?(\d{4}-\d{2}-\d{2})_/;
 const DEFAULT_DAYS = 90;
 
-// The dated entries of an archive/ folder older than `days`, except _retain ones.
+// The dated entries of an archive/ folder older than `days`, except _retain ones
+// and names whose date isn't a real day: prune deletes what this returns.
 function expired(archiveDir, days, now) {
   return fs.readdirSync(archiveDir)
-    .filter((name) => DATED.test(name) && !name.includes('_retain'))
-    .map((name) => ({ name, age: daysBetween(now, DATED.exec(name)[1]) }))
-    .filter((e) => e.age > days); // an impossible date has age NaN: never expired
+    .map((name) => ({ name, date: (DATED.exec(name) || [])[1] }))
+    .filter(({ name, date }) => date && isRealDate(date) && !name.includes('_retain'))
+    .map(({ name, date }) => ({ name, age: daysBetween(now, date) }))
+    .filter((e) => e.age > days);
 }
 
 // opts: { cwd, force, days, dry }  — prune is dry unless force is set.

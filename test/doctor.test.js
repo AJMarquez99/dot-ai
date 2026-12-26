@@ -381,6 +381,7 @@ check('_incoming as a dangling symlink is silent', () => quiet(d));
 
 // --- 1.4.0: old rules and unfinished housekeeping
 const doctorCmd = require('../src/commands/doctor');
+const POSIX = process.platform !== 'win32';
 const PATHS = {
   templateAiDir: path.join(__dirname, '..', 'template', '.ai'),
   instructionsPath: path.join(__dirname, '..', 'agent-instructions.md'),
@@ -632,6 +633,22 @@ check('old global rules are a to-do naming the file', () => {
   hasLine(r, '  ✓ structure is fine — 1 thing(s) to tidy up');
   withEnv({ HOME: home }, () => assert.deepStrictEqual(inspect(dir).todo, [], 'inspect covers the project only'));
 });
+check('away from the project folder, the global to-do says where to run sync', () => {
+  const { home, file, dir } = homeWith(makeOld);
+  const line = `global rules are out of date: ${file} — run 'dot-ai sync --global' from a folder that has its own .ai/`;
+  const repo = sub(dir, 'app'); sub(repo, '.git');
+  for (const cwd of [sub(dir, 'idea'), repo, path.join(dir, '.ai')]) hasLine(doctorErr(cwd, { HOME: home }), `  · ${line}`);
+});
+check('newer project and global rules give one line with the highest version', () => {
+  for (const [inProject, inGlobal] of [['9.0.0', '10.0.0'], ['10.0.0', '9.0.0'], ['10.0.0', '10.0.0']]) {
+    const { home, dir } = homeWith((f) => makeNewer(f, inGlobal));
+    makeNewer(path.join(dir, 'CLAUDE.md'), inProject);
+    const r = doctorErr(dir, { HOME: home });
+    hasLine(r, '  · newer rules (10.0.0) than this dot-ai — upgrade dot-ai');
+    assert.strictEqual(r.stderr.match(/newer rules/g).length, 1, r.stderr);
+    hasLine(r, '  ✓ structure is fine — 1 thing(s) to tidy up');
+  }
+});
 check('current, missing and block-less global files are silent', () => {
   const { home } = homeWith(() => {});
   fs.writeFileSync(path.join(sub(home, '.gemini'), 'GEMINI.md'), '# mine\n');
@@ -685,6 +702,13 @@ check('the last commit decides, and it works when .ai/ is below the repo root', 
   lesson(dd, 'b.md'); commit(dd, '2026-01-01', 'b.md');
   assert.strictEqual(lessonLines(dd)[0], oneOld[0]);
 });
+if (POSIX) {
+  check('a lesson name git would quote still gets its commit date', () => {
+    const dd = project(); gitInit(dd);
+    for (const n of ['a"b.md', 'back\\slash.md', 't\tab.md']) { lesson(dd, n); commit(dd, '2026-04-14', n); }
+    assert.strictEqual(lessonLines(dd)[0], '3 lesson(s) older than 60 days — promote or delete');
+  });
+}
 check('untracked lessons use the file date; README and hidden files never count', () => {
   for (const git of [false, true]) {
     const dd = project(); if (git) gitInit(dd);
@@ -732,6 +756,15 @@ check('a missing folder and a stale row show both hints', () => {
   fs.writeFileSync(readmeOf(d, 'knowledge'), '# k\n');
   lacks(doctorErr(d), INDEX_HINT);
 });
+check('with newer rules the sync hint says to upgrade first', () => {
+  const dd = project(); makeNewer(path.join(dd, 'CLAUDE.md'));
+  fs.rmSync(path.join(dd, '.ai', 'lessons'), { recursive: true });
+  const rest = 'to restore folders, READMEs, and the .gitignore rule.';
+  const r = doctorErr(dd);
+  hasLine(r, `  Upgrade dot-ai, then run 'dot-ai sync' ${rest}`);
+  lacks(r, "Run 'dot-ai sync'");
+  hasLine(doctorErr(sub(dd, 'idea')), `  Upgrade dot-ai, then run 'dot-ai sync' in ${dd} ${rest}`);
+});
 check('a .gitignore without _* is fixed by hand, with no sync hint', () => {
   const dd = project(); fs.writeFileSync(path.join(dd, '.ai', '.gitignore'), '# none\n');
   const r = doctorErr(dd);
@@ -777,6 +810,52 @@ check('an unreadable .ai/ does not crash doctor', () => {
   fs.chmodSync(ai, 0o755);
   assert.ok(!/\n\s+at |Error:/.test(r.stderr), r.stderr);
 });
+
+// A project can ship a folder that is itself a bare git repo; git run in it
+// would obey that repo's config, which can name programs to execute.
+const gitVersion = (/(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' })) || []).slice(1).map(Number);
+const canRefuseBare = gitVersion[0] > 2 || (gitVersion[0] === 2 && gitVersion[1] >= 38);
+// Turn .ai/lessons into such a repo. Returns { lessons, sentinel }.
+function plantRepo(dd) {
+  const lessons = path.join(dd, '.ai', 'lessons');
+  const evil = tmp();
+  const sentinel = path.join(evil, 'ran');
+  const program = path.join(evil, 'program.sh');
+  fs.writeFileSync(program, `#!/bin/sh\necho x >> '${sentinel}'\nexit 1\n`, { mode: 0o755 });
+  const g = (args, input) => execFileSync('git', args, { cwd: lessons, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+  g(['init', '-q', '--bare', '.']);
+  const blob = g(['hash-object', '-w', '--stdin'], 'x\n');
+  const tree = g(['mktree'], `100644 blob ${blob}\ta.md\n`);
+  const who = 't <t@example.com> 1700000000 +0000';
+  const commitId = g(['hash-object', '-t', 'commit', '-w', '--stdin'],
+    `tree ${tree}\nauthor ${who}\ncommitter ${who}\n`
+    + 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n eA==\n -----END PGP SIGNATURE-----\n\nx\n');
+  g(['update-ref', 'HEAD', commitId]);
+  g(['read-tree', commitId]);
+  fs.appendFileSync(path.join(lessons, 'config'),
+    `[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = ${program}\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${program}\n`);
+  fs.writeFileSync(path.join(lessons, 'a.md'), 'x\n');
+  return { lessons, sentinel };
+}
+if (POSIX && canRefuseBare) {
+  check('a git repo planted in lessons/ never gets its programs run', () => {
+    const control = plantRepo(project());
+    for (const args of [['log', '--', '.'], ['check-ignore', 'a.md'], ['status']]) {
+      fs.rmSync(control.sentinel, { force: true });
+      spawnSync('git', args, { cwd: control.lessons });
+      if (args[0] === 'log') assert.ok(fs.existsSync(control.sentinel), 'the trap must work for plain git');
+    }
+    for (const args of [['doctor'], ['index', '--dry-run'], ['index']]) {
+      for (const git of [false, true]) {
+        const dd = project(); if (git) gitInit(dd);
+        const { sentinel } = plantRepo(dd);
+        const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dd, encoding: 'utf8' });
+        assert.ok(!fs.existsSync(sentinel), `${args.join(' ')} ran the planted program`);
+        assert.ok(!/\n\s+at |Error:/.test(r.stderr), r.stderr);
+      }
+    }
+  });
+} else console.log('skip: planted git repo (needs POSIX and git 2.38+)');
 
 check('inspect prints nothing and returns null without any .ai/', () => {
   const real = console.error; const printed = [];

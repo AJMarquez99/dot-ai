@@ -19,6 +19,9 @@ const { git, publicIgnored } = require('../lib/git-ignore');
 // A problem is { text, fix }; fix says what repairs it and so which hint is shown:
 // 'sync' | 'git' | 'index' | 'hand' (no hint: the text says what to do).
 const problem = (fix) => (text) => ({ text, fix });
+const sync = problem('sync');
+const hand = problem('hand');
+const row = problem('index');
 
 // What can't be read is skipped, never a crash.
 function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
@@ -27,31 +30,29 @@ function readDir(dir) { try { return fs.readdirSync(dir); } catch { return []; }
 // Collect problems with the nearest .ai/ tree (read-only).
 function diagnose(aiDir) {
   const problems = [];
-  const sync = (text) => problems.push({ text, fix: 'sync' });
-  const hand = (text) => problems.push({ text, fix: 'hand' });
   const has = (p) => fs.existsSync(path.join(aiDir, p));
 
   // 1. Missing canonical folders.
-  for (const f of FOLDERS) if (!has(f)) sync(`missing folder: ${f}/`);
+  for (const f of FOLDERS) if (!has(f)) problems.push(sync(`missing folder: ${f}/`));
 
   // 2. .gitignore + its _* local-prefix rule.
   if (!has('.gitignore')) {
-    sync('missing .ai/.gitignore');
+    problems.push(sync('missing .ai/.gitignore'));
   } else {
     const text = readText(path.join(aiDir, '.gitignore'));
     if (text !== null && !text.split(/\r?\n/).some((l) => l.trim() === '_*')) {
-      hand('.ai/.gitignore is missing the _* local-prefix rule — add the line by hand'); // sync never edits it
+      problems.push(hand('.ai/.gitignore is missing the _* local-prefix rule — add the line by hand')); // sync never edits it
     }
   }
 
   // 3. context/ contents should be gitignored.
   if (has('context') && !has(path.join('context', '.gitignore'))) {
-    sync('context/ has no .gitignore (its contents should be ignored)');
+    problems.push(sync('context/ has no .gitignore (its contents should be ignored)'));
   }
 
   // 4. Missing per-folder READMEs.
   for (const f of FOLDERS) {
-    if (has(f) && !has(path.join(f, 'README.md'))) sync(`missing README: ${f}/README.md`);
+    if (has(f) && !has(path.join(f, 'README.md'))) problems.push(sync(`missing README: ${f}/README.md`));
   }
 
   // 5. Stale non-canonical folders (sync-removable candidates).
@@ -63,14 +64,14 @@ function diagnose(aiDir) {
     if (name.startsWith('_') || isCanonical(name) || name === '.ai') continue;
     let removable = false;
     try { removable = onlyScaffoldFiles(full) && readableReadme(full); } catch { /* unreadable */ }
-    if (removable) sync(`stale folder (sync-removable): ${name}/`);
+    if (removable) problems.push(sync(`stale folder (sync-removable): ${name}/`));
   }
 
   // 6. A nested .ai/.ai — a dir from running init/sync inside the layer (pre-1.1.2), or a stray file.
   if (has('.ai')) {
-    hand(fs.statSync(path.join(aiDir, '.ai')).isDirectory()
+    problems.push(hand(fs.statSync(path.join(aiDir, '.ai')).isDirectory()
       ? 'nested .ai/.ai/ found — likely from running init/sync inside .ai/; move its contents up and remove it'
-      : 'stray file .ai/.ai inside the layer — remove it');
+      : 'stray file .ai/.ai inside the layer — remove it'));
   }
 
   return problems;
@@ -101,8 +102,6 @@ function plansOnlyProblem(aiDir, info) {
 // todo is unfinished work.
 function diagnoseIndexes(aiDir) {
   const problems = [], todo = [];
-  const hand = (text) => problems.push({ text, fix: 'hand' });
-  const row = (text) => problems.push({ text, fix: 'index' });
   const names = [...FOLDERS, ...OPTIONAL_FOLDERS].filter((f) => !UNINDEXED.includes(f));
   for (const f of names) {
     const dir = path.join(aiDir, f);
@@ -115,18 +114,18 @@ function diagnoseIndexes(aiDir) {
     const text = raw.replace(/\r\n/g, '\n');
     const scan = markers.scanBlocks(text, FOLDER_BEGIN, FOLDER_END);
     if (scan.status === 'malformed') {
-      hand(`${rel} has an incomplete or malformed .ai-folder block — fix it by hand`);
+      problems.push(hand(`${rel} has an incomplete or malformed .ai-folder block — fix it by hand`));
     }
     if (scan.status === 'ok' && scan.blocks > 1) {
-      hand(`${scan.blocks} managed blocks in ${rel} — remove the extras by hand`);
+      problems.push(hand(`${scan.blocks} managed blocks in ${rel} — remove the extras by hand`));
     }
     const a = idx.auditIndex({
       text, entries: pub, ignored: publicIgnored(dir, pub).ignored, isPublic: true,
       exists: (top) => fs.existsSync(path.join(dir, top)),
     });
-    for (const r of a.privateEntries) row(`private entry in public index: ${r} (${rel})`);
-    for (const r of a.stale) row(`stale index entry: ${r} (${rel})`);
-    for (const r of a.linkedIgnored) row(`linked entry is gitignored: ${r} (${rel})`);
+    for (const r of a.privateEntries) problems.push(row(`private entry in public index: ${r} (${rel})`));
+    for (const r of a.stale) problems.push(row(`stale index entry: ${r} (${rel})`));
+    for (const r of a.linkedIgnored) problems.push(row(`linked entry is gitignored: ${r} (${rel})`));
     if (a.todo) todo.push(`${a.todo} TODO: describe row(s) in ${rel}`);
     if (a.missing.length) todo.push(`${a.missing.length} unlisted file(s) in ${f}/ — run 'dot-ai index'`);
   }
@@ -170,22 +169,25 @@ function distinct(files) {
 
 const malformedLine = (name) => `${name} has an incomplete or malformed convention block — fix it by hand`;
 
-// One line for all newer files, naming the highest version; [] if there are none.
-function newerLines(states) {
-  const versions = states.filter((s) => s.state === 'newer').map((s) => s.version).sort(compareVersions);
-  return versions.length ? [`newer rules (${versions.pop()}) than this dot-ai — upgrade dot-ai`] : [];
+const newerLine = (version) => `newer rules (${version}) than this dot-ai — upgrade dot-ai`;
+
+// The highest version among files with newer rules, or null.
+function newestOf(states) {
+  return states.filter((s) => s.state === 'newer').map((s) => s.version).sort(compareVersions).pop() || null;
 }
 
 const conventionBlock = (instructionsPath) => buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
 
-// State of a project's managed blocks: { rules, todo }. syncCmd is the command
-// to suggest, with its location if that isn't the current folder.
+// State of a project's managed blocks: { rules, newer, todo }, where newer is the
+// newest version if it is newer than shipped. syncCmd is the command to suggest,
+// with its location if that isn't the current folder.
 function projectRules(root, { templateAiDir, instructionsPath }, syncCmd) {
   const files = distinct(managedFiles(root, conventionBlock(instructionsPath), templateAiDir))
     .map((m) => ({ ...m, ...ruleState(m) }));
   const is = (state) => files.filter((f) => f.state === state);
   const todo = is('malformed').filter((f) => !f.folder).map((f) => malformedLine(path.basename(f.file)));
-  if (is('newer').length) return { rules: 'newer', todo: [...newerLines(files), ...todo] }; // sync would refuse
+  const newer = newestOf(files);
+  if (newer) return { rules: 'newer', newer, todo: [newerLine(newer), ...todo] }; // sync would refuse
   const old = is('old');
   if (old.length) {
     const readmes = old.filter((f) => f.folder).length;
@@ -193,20 +195,30 @@ function projectRules(root, { templateAiDir, instructionsPath }, syncCmd) {
     if (readmes) what.push(`${readmes} folder README(s)`);
     todo.unshift(`rules are out of date: ${what.join(', ')} — run ${syncCmd}`);
   }
-  return { rules: old.length ? 'old' : is('current').length ? 'current' : 'none', todo };
+  return { rules: old.length ? 'old' : is('current').length ? 'current' : 'none', newer, todo };
 }
 
-// To-do lines for the user-level config files.
-function globalRules({ instructionsPath }) {
+// State of the user-level config files: { newer, todo }, as in projectRules but with
+// the newer line left out of todo. sync --global also syncs the current folder, so
+// only at place 'here' is it suggested as is.
+function globalState({ instructionsPath, place }) {
   const shipped = blockVersion(conventionBlock(instructionsPath), BEGIN, END);
   const files = distinct(globalConfigFiles().map((file) => ({ file })))
     .map(({ file }) => ({ file, ...ruleState({ file, begin: BEGIN, end: END, shipped, folder: null, refreshed: true }) }));
-  const lines = newerLines(files);
+  const where = place === 'here' ? '' : ' from a folder that has its own .ai/';
+  const todo = [];
   for (const { file, state } of files) {
-    if (state === 'old') lines.push(`global rules are out of date: ${file} — run 'dot-ai sync --global'`);
-    if (state === 'malformed') lines.push(malformedLine(file));
+    if (state === 'old') todo.push(`global rules are out of date: ${file} — run 'dot-ai sync --global'${where}`);
+    if (state === 'malformed') todo.push(malformedLine(file));
   }
-  return lines;
+  return { newer: newestOf(files), todo };
+}
+
+// To-do lines for the user-level config files. opts: { instructionsPath, place };
+// place is inspect's.
+function globalRules(opts) {
+  const { newer, todo } = globalState(opts);
+  return newer ? [newerLine(newer), ...todo] : todo;
 }
 
 // Where the .ai/ that was found is, seen from the current folder:
@@ -267,7 +279,7 @@ function inspect(opts) {
   const strays = layers.map((ai) => ({ ai, info: plansOnly(ai) })).filter((s) => s.info);
   const location = locate(cwd, aiDir);
   const { place } = location;
-  const result = { aiDir, chain, problems: [], info: placeInfo(location, aiDir), todo: [], rules: 'none', place };
+  const result = { aiDir, chain, problems: [], info: placeInfo(location, aiDir), todo: [], rules: 'none', newer: null, place };
 
   if (!strays.some((s) => s.ai === aiDir)) { // a plans-only layer has no scaffold to check
     const ignore = diagnoseIgnore(aiDir);
@@ -275,19 +287,20 @@ function inspect(opts) {
     const project = projectRules(path.dirname(aiDir), opts, syncCommand(place, aiDir));
     const waiting = incomingWaiting(aiDir);
     result.rules = project.rules;
+    result.newer = project.newer;
     result.info.push(...ignore.notes);
     result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
     if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
     result.problems.push(...diagnose(aiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
   }
-  result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(problem('hand')));
+  result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(hand));
   return result;
 }
 
 // One hint per kind of fix the problems need.
-function hints({ problems, place, aiDir }) {
+function hints({ problems, place, aiDir, rules }) {
   const text = {
-    sync: `Run ${syncCommand(place, aiDir)} to restore folders, READMEs, and the .gitignore rule.`,
+    sync: `${rules === 'newer' ? 'Upgrade dot-ai, then run' : 'Run'} ${syncCommand(place, aiDir)} to restore folders, READMEs, and the .gitignore rule.`,
     git: "Ignore problems above need a git fix (e.g. 'git rm --cached <path>').",
     index: "Fix those rows in the README named above; sync doesn't change index rows.",
   };
@@ -298,8 +311,12 @@ function hints({ problems, place, aiDir }) {
 function run(opts) {
   const result = inspect(opts);
   if (!result) { console.error('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
-  const { aiDir, chain, problems, info } = result;
-  const todo = [...new Set([...result.todo, ...globalRules(opts)])]; // project and global can both say "upgrade"
+  const { aiDir, chain, problems, info, place } = result;
+  const user = globalState({ ...opts, place });
+  // One upgrade line for project and global files together, with the highest version.
+  const newer = compareVersions(user.newer, result.newer) > 0 ? user.newer : result.newer;
+  const todo = [...result.todo.filter((l) => l !== newerLine(result.newer)), ...user.todo];
+  if (newer) todo.unshift(newerLine(newer));
 
   console.error(`dot-ai doctor — ${path.relative(opts.cwd, aiDir) || '.ai'}`);
   if (chain.length > 1) {

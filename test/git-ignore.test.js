@@ -53,6 +53,12 @@ check('publicIgnored: no git -> empty set + note', () => {
 check('publicIgnored: normal repo -> ignored names', () => {
   assert.deepStrictEqual([...gi.publicIgnored(k, ['local.md', 'a.md']).ignored], ['local.md']);
 });
+check('every git call in src/ goes through the guarded helper', () => {
+  const src = path.join(__dirname, '..', 'src');
+  const users = ['lib', 'commands'].flatMap((d2) => fs.readdirSync(path.join(src, d2)).map((f) => `${d2}/${f}`))
+    .filter((f) => f.endsWith('.js') && /child_process/.test(fs.readFileSync(path.join(src, f), 'utf8')));
+  assert.deepStrictEqual(users, ['lib/git-ignore.js']);
+});
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nGIT-IGNORE OK');
 process.exit(failures ? 1 : 0);

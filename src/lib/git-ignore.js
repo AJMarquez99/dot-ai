@@ -4,9 +4,12 @@ const { spawnSync } = require('child_process');
 
 // Run git, tolerating its absence. status null means git could not be executed,
 // or took longer than `timeout` ms (default: no limit).
+// Every git call must go through here: a project can ship a folder that is itself
+// a bare repo, and git run inside it would execute programs its config names.
+// safe.bareRepository=explicit (git 2.38+) makes git refuse such a folder.
 function git(args, cwd, input, timeout) {
   // C locale: git translates its messages, and doctor matches one.
-  const r = spawnSync('git', args, {
+  const r = spawnSync('git', ['-c', 'safe.bareRepository=explicit', ...args], {
     cwd, encoding: 'utf8', input, timeout, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' },
   });
   if (r.error) return { ok: false, status: null, out: '', err: '' };
