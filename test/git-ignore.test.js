@@ -102,6 +102,12 @@ for (const [name, [dir, env = {}, names = NAMES]] of Object.entries(CASES)) {
   }));
 }
 
+check('the answer of a git that stops before reading all its input counts', () => {
+  const r = gi.git(['check-ignore', '-z', '--stdin'], CASES['corrupt index'][0], 'a\0'.repeat(1e6));
+  assert.strictEqual(r.status, 128);
+  assert.ok(/index file smaller/.test(r.err), r.err);
+});
+
 if (process.platform !== 'win32') {
   // A git that logs each call, then runs the real one.
   const bin = tmp(), calls = path.join(bin, 'calls');

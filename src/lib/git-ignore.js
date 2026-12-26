@@ -38,7 +38,8 @@ function git(args, cwd, input, timeout = limits.ms) {
   const r = spawnSync('git', [...SAFE_ARGS, ...args], {
     cwd, encoding: 'utf8', input, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
   });
-  if (r.error) {
+  // EPIPE with a status: git stopped before reading all of `input`, and that is its answer.
+  if (r.error && !(r.error.code === 'EPIPE' && r.status !== null)) {
     const timedOut = r.error.code === 'ETIMEDOUT';
     if (timedOut && timeout >= limits.ms) hung.add(projectOf(cwd));
     return { ...none, timedOut };
