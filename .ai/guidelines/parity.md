@@ -35,7 +35,8 @@ not. Known divergences, all of which still produce identical output:
 | Home dir | `$HOME` | `process.env.HOME \|\| os.homedir()` | Same global target path |
 | Block source | `printf` wraps `cat agent-instructions.md`, with a blank line before `END` | `buildBlock` wraps the `.trimEnd()`ed text, with a blank line before `END` | Byte-identical block |
 | Newer rules | `newer_rules` (awk) | `newerThan` in `src/lib/version-line.js` | A block with a higher `.ai-version` line than the shipped one is left alone, with the same message and exit `0` |
-| Links in `.ai/` | `[ -L ]` in the scaffold loop | `isLink` (`lstat`) in `src/lib/scaffold.js` | A linked folder or `README.md` is never written through; same `skip (link)` line |
+| Links in `.ai/` | `[ -L ]` before and in the scaffold loop | `skipLinked` and `isLink` (`lstat`) in `src/lib/scaffold.js` | A linked `.ai`, folder or `README.md` is never written through; same `skip (link)` line |
+| Files not opened | `readable` | `unusable` in `src/lib/project-file.js` | Not a regular file, or over 5 MB: same `skip (…)` line, exit `0` |
 
 The temp-file `getline` in `install.sh` is **not** an optional style choice — BSD/macOS `awk` rejects
 a multi-line value passed via `-v`, so the block cannot be inlined. See

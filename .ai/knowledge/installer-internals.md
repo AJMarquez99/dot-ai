@@ -14,7 +14,8 @@ it uses that tree as `SRC`. Otherwise it `mktemp -d`s a temp dir, downloads
 `github.com/$REPO/archive/refs/heads/$REF.tar.gz`, and untars with `--strip-components=1`
 (the `mktemp`/`curl` branch), cleaning up via an `EXIT` trap (`cleanup`). Piped (`curl … | sh`), `$0`
 is only the shell's name, so the current folder is never a source, whatever it holds
-(`piped_case`, `clone_case`).
+(`piped_case`, `clone_case`). A download that fails, or a source without `template/.ai` or with a
+missing or empty `agent-instructions.md`, stops the run before anything is written.
 
 `--help` is handled by a pre-scan *before* source resolution (the pre-scan loop) so it never triggers
 a download. `--version` is handled *after* resolution (the `--version` check), because the version is read
@@ -118,6 +119,11 @@ removed after each use, and by `cleanup` when a write fails or a signal stops th
 `INT` and `TERM` traps call `exit`, because not every `sh` runs the `EXIT` trap on a signal).
 Guarded by `write_through_case` and `interrupt_case`.
 
+**Trimming is linear.** Lines come from files other people wrote, and a pattern like `/[ \t]+$/` takes
+quadratic time on a long run of blanks. So `norm` in `markers.js` trims by hand, and the awk programs
+share `AWK_LIB`, which strips only leading blanks and lets `is()` allow trailing ones. The link
+matching in `src/lib/index-section.js` is linear for the same reason.
+
 **The newline-separation parity** is the subtle part and has its own regression guard
 (`inject_newline_parity_case`, which diffs the two installers byte-for-byte). The agreed behavior:
 
@@ -175,8 +181,26 @@ dot-ai 1.3.0 and older don't know the version line and can still overwrite newer
 A link can point anywhere, including in a project somebody else made, so `init`, `sync` and
 `install.sh` never write through a folder or `README.md` inside `.ai/` that is a link, and `sync`
 never prunes a linked folder. Both installers print `skip (link): <path>` (`isLink` in
-`src/lib/scaffold.js`; the `-L` checks in the scaffold loop). A `.ai/` that is itself a link is
-followed.
+`src/lib/scaffold.js`; the `-L` checks in the scaffold loop).
+
+A `.ai` that is itself a link belongs to wherever the folder really is, so nothing is changed through
+it: all three print `skip (link): .ai -> <real path> — run dot-ai where the real folder is` and still
+update the project's config files (`skipLinked` in `src/lib/scaffold.js`). `doctor` reads it, but
+doesn't suggest a `sync` for it.
+
+## Files that are not opened
+
+Config files, folder READMEs, `.gitignore`, index files, settings files and `.git` files are read only
+if they are regular files (or links to one) of at most 5 MB. Anything else is skipped with one line,
+`skip (not a regular file): …` or `skip (too large): …`; `doctor` lists it as something to tidy. The
+JS side is `src/lib/project-file.js`, and a test fails if another module reads a project file
+directly. The shell side is `readable`.
+
+## Output
+
+Everything the Node side prints goes through `src/lib/log.js`, one line per call, which replaces
+control characters: names, links and messages from a project can hold line breaks and escape codes.
+A test fails on a direct `console` call. In `install.sh`, pass such text through `printable`.
 
 ## File-system errors
 
@@ -204,7 +228,8 @@ there. `git()` passes these on every call:
 It also forces the C locale, because `doctor` matches one of git's messages. The `git log` call in
 `src/lib/housekeeping.js` adds `log.showSignature=false`, which stops the signature program. These
 cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what else a new subcommand
-can run before adding it. On git older than 2.38 the bare-repo setting has no effect.
+can run before adding it. `git()` stops git after 10 seconds, counts that as git not answering, and
+doesn't ask again in that project. On git older than 2.38 the bare-repo setting has no effect.
 
 ## Path resolution and `--global`
 
@@ -234,11 +259,13 @@ see [`architecture.md`](./architecture.md)).
 engine at runtime: `jq`, else `node`, else `python3` (the engine probe at the top of `merge_json`). If none is available it
 **skips** rather than risk corrupting the file with naive text edits (the no-engine branch of `merge_json`). All three
 engines do the same thing: read (treating empty/missing as `{}`), set a possibly-nested dot-delimited
-key creating parents, write back pretty-printed with a trailing newline; invalid JSON is reported and
-skipped, not overwritten.
+key creating parents, write back pretty-printed with a trailing newline; invalid JSON, and valid JSON
+that is not an object, are reported and skipped, not overwritten. `engines_case` compares each engine
+with `cli.js` by hiding the others from `$PATH`.
 
 **JS (`mergeJsonSetting` + `setDeep`, `src/lib/wiring.js`).** Pure JS, no external engine. Same contract:
-empty/missing → `{}`, invalid JSON → `skip (invalid JSON)` and return, nested key via `setDeep`,
+empty/missing → `{}`, invalid JSON → `skip (invalid JSON)`, other JSON than an object →
+`skip (not a JSON object)`, nested key via `setDeep`,
 write `JSON.stringify(data, null, 2) + '\n'`.
 
 Per-tool wiring (`writePlansSetting` in `wiring.js`; the per-tool `merge_json` calls in `install.sh`):

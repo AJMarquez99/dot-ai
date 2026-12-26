@@ -975,6 +975,7 @@ engines_case() {
       cat .claude/settings.local.json .gemini/settings.json; grep -F 'settings' log
     done
   }
+  for d in "$want" "$got"; do ln -s nowhere "$d/.ai"; done # no scaffold: faster
   cd "$want"; engine=cli.js; settings "node $REPO_ROOT/bin/cli.js" > "$bin/want"
   [ "$(grep -cF 'skip (not a JSON object): ' "$bin/want")" -eq 3 ] || fail "cli.js: valid JSON that is no object not named as such"
   cd "$got"
@@ -1048,7 +1049,7 @@ limited() {
 # A config or settings file that is no regular file, or larger than 5 MB, is skipped
 # with one line and never opened.
 special_files_case() {
-  work=$(mktemp -d); cd "$work"; mkdir .ai .claude
+  work=$(mktemp -d); cd "$work"; mkdir .claude; ln -s nowhere .ai # no scaffold: faster
   for kind in fifo folder device large limit; do
     for r in "sh $REPO_ROOT/install.sh" "node $REPO_ROOT/bin/cli.js"; do
       rm -rf CLAUDE.md .claude/settings.local.json
@@ -1078,6 +1079,12 @@ special_files_case() {
   cd /; rm -rf "$work"
   pass "files that are not read"
 }
+
+# These take a while and need nothing from the others, so they run beside them.
+beside=$(mktemp)
+( piped_case; clone_case; bad_download_case; empty_result_case; engines_case
+  linked_layer_case; long_line_case; special_files_case; interrupt_case ) > "$beside" 2>&1 &
+beside_pid=$!
 
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
@@ -1160,13 +1167,7 @@ links_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 links_parity_case
 write_through_case "install.sh" "sh $REPO_ROOT/install.sh"
 write_through_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
-interrupt_case
-piped_case
-clone_case
-bad_download_case
-empty_result_case
-engines_case
-linked_layer_case
-long_line_case
-special_files_case
+rc=0; wait "$beside_pid" || rc=$?
+cat "$beside"; rm -f "$beside"
+[ "$rc" -eq 0 ] || exit 1
 printf 'ALL PASS\n'
