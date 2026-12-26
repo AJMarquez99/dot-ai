@@ -14,7 +14,7 @@ const { blockVersion, compareVersions } = require('../lib/version-line');
 const { BEGIN, END, buildBlock } = require('../lib/wiring');
 const { today } = require('../lib/dates');
 const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
-const { managedFiles, globalConfigFiles, onlyScaffoldFiles, readableReadme } = require('./sync');
+const { managedFiles, globalConfigFiles, pristineFiles } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
 const { git, ignoredEntries } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
@@ -38,7 +38,7 @@ function isLocked(dir) {
 }
 
 // Collect problems with the nearest .ai/ tree (read-only).
-function diagnose(aiDir) {
+function diagnose(aiDir, templateAiDir) {
   const problems = [];
   const has = (p) => fs.existsSync(path.join(aiDir, p));
 
@@ -74,16 +74,14 @@ function diagnose(aiDir) {
     if (has(f) && !linked(f) && !locked.includes(f) && !has(`${f}/README.md`)) problems.push(missing(`${f}/README.md`, `missing README: ${f}/README.md`));
   }
 
-  // 5. Stale non-canonical folders (sync-removable candidates).
-  for (const name of readDir(aiDir)) {
+  // 5. Stale non-canonical folders: only the ones that sync would remove.
+  for (const name of isLink(aiDir) ? [] : readDir(aiDir)) {
     const full = path.join(aiDir, name);
     let isDir = false;
     try { isDir = fs.statSync(full).isDirectory(); } catch { /* dangling symlink */ }
     if (!isDir || linked(name)) continue;
     if (name.startsWith('_') || isCanonical(name) || name === '.ai') continue;
-    let removable = false;
-    try { removable = onlyScaffoldFiles(full) && readableReadme(full); } catch { /* unreadable */ }
-    if (removable) problems.push(sync(`stale folder (sync-removable): ${name}/`));
+    if (pristineFiles(full, templateAiDir)) problems.push(sync(`stale folder (sync-removable): ${name}/`));
   }
 
   // 6. A nested .ai/.ai — a dir from running init/sync inside the layer (pre-1.1.2), or a stray file.
@@ -314,7 +312,7 @@ function inspect(opts) {
     result.info.push(...ignore.notes);
     result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
     if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
-    result.problems.push(...diagnose(aiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
+    result.problems.push(...diagnose(aiDir, opts.templateAiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
   }
   result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(hand));
   return result;

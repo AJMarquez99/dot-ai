@@ -17,16 +17,91 @@ function runSync(cwd, args = []) {
   execFileSync(process.execPath, [CLI, 'sync', ...args], { cwd, stdio: 'ignore' });
 }
 const exists = (...p) => fs.existsSync(path.join(...p));
+const shippedText = (...p) => fs.readFileSync(path.join(__dirname, '..', 'template', '.ai', ...p), 'utf8');
 
-// Stale folder: non-manifest, only README/.gitignore -> removed.
+// Every path under dir with its content (null for a folder).
+function tree(dir, rel = '') {
+  return fs.readdirSync(path.join(dir, rel), { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .flatMap((e) => {
+      const p = path.join(rel, e.name);
+      return e.isDirectory() ? [[p, null], ...tree(dir, p)] : [[p, fs.readFileSync(path.join(dir, p), 'utf8')]];
+    });
+}
+const PRISTINE = tmp(); runSync(PRISTINE);
+
+// Stale folder: non-manifest, only an untouched README/.gitignore of ours -> removed.
 let d = tmp();
 runSync(d); // scaffold first
 fs.mkdirSync(path.join(d, '.ai', 'oldfolder'));
-fs.writeFileSync(path.join(d, '.ai', 'oldfolder', 'README.md'), '# old\n');
-fs.writeFileSync(path.join(d, '.ai', 'oldfolder', '.gitignore'), '_*\n');
+fs.writeFileSync(path.join(d, '.ai', 'oldfolder', 'README.md'), shippedText('data', 'README.md'));
+fs.writeFileSync(path.join(d, '.ai', 'oldfolder', '.gitignore'), shippedText('gitignore'));
 runSync(d);
 check('removes stale folder with only README/.gitignore', () => {
   assert.ok(!exists(d, '.ai', 'oldfolder'), 'oldfolder should be gone');
+});
+
+// Only what nobody wrote anything in is removed, and doctor and --dry-run agree.
+const SHIPPED = shippedText('data', 'README.md');
+const BLOCK_ONLY = `${SHIPPED.split('<!-- END .ai-folder -->')[0]}<!-- END .ai-folder -->\n`;
+const V1 = fs.readFileSync(path.join(__dirname, '..', 'src', 'lib', 'legacy-readmes', 'notes.md'), 'utf8');
+for (const [name, files, removed] of [
+  ['an empty folder', {}, true],
+  ['an untouched README', { 'README.md': SHIPPED }, true],
+  ['an untouched README with CRLF line endings', { 'README.md': SHIPPED.replace(/\n/g, '\r\n') }, true],
+  ['an untouched managed block alone', { 'README.md': BLOCK_ONLY }, true],
+  ['the v1.0.0 README', { 'README.md': V1 }, true],
+  ['an unfilled folder-README.md', { 'README.md': shippedText('templates', 'folder-README.md') }, true],
+  ['an empty .gitignore', { '.gitignore': '' }, true],
+  ['a shipped .gitignore', { 'README.md': SHIPPED, '.gitignore': shippedText('context', 'gitignore') }, true],
+  ['a README of the user', { 'README.md': '# My own docs\n\ntext\n' }, false],
+  ['an empty README', { 'README.md': '' }, false],
+  ['text after the v1.0.0 README', { 'README.md': `${V1}\nmine\n` }, false],
+  ['text before the block', { 'README.md': `mine\n${SHIPPED}` }, false],
+  ['text after the block', { 'README.md': `${BLOCK_ONLY}\nmine\n` }, false],
+  ['text inside the block', { 'README.md': SHIPPED.replace('# data/', '# docs/') }, false],
+  ['a filled index', { 'README.md': `${SHIPPED}| [a.md](a.md) | mine |\n` }, false],
+  ['a changed .gitignore', { 'README.md': SHIPPED, '.gitignore': '_*\nmine\n' }, false],
+  ['another file', { 'README.md': SHIPPED, '.DS_Store': '' }, false],
+  ['a folder in it', { 'README.md': SHIPPED, 'sub/x': '' }, false],
+]) {
+  check(`sync ${removed ? 'removes' : 'keeps'} an unshipped folder with ${name}`, () => {
+    const dd = tmp();
+    fs.cpSync(path.join(PRISTINE, '.ai'), path.join(dd, '.ai'), { recursive: true });
+    const docs = path.join(dd, '.ai', 'docs');
+    fs.mkdirSync(docs);
+    for (const [f, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(docs, f)), { recursive: true });
+      fs.writeFileSync(path.join(docs, f), text);
+    }
+    const go = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dd, encoding: 'utf8', env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1' } }).stderr;
+    const before = tree(docs);
+    assert.strictEqual(go('doctor').includes('stale folder (sync-removable): docs/'), removed);
+    assert.strictEqual(go('sync', '--recursive').includes('remove docs/'), removed);
+    assert.strictEqual(go('sync', '--dry-run').includes('would remove stale folder: docs'), removed);
+    assert.deepStrictEqual(tree(docs), before);
+    assert.strictEqual(go('sync').includes('removed stale folder: docs'), removed);
+    if (removed) assert.ok(!fs.existsSync(docs)); else assert.deepStrictEqual(tree(docs), before);
+  });
+}
+check('a file that appears while a folder is removed survives', () => {
+  const dd = tmp();
+  fs.cpSync(path.join(PRISTINE, '.ai'), path.join(dd, '.ai'), { recursive: true });
+  const docs = path.join(dd, '.ai', 'docs');
+  fs.mkdirSync(docs);
+  fs.writeFileSync(path.join(docs, 'README.md'), SHIPPED);
+  const real = fs.unlinkSync;
+  fs.unlinkSync = (f) => { fs.writeFileSync(path.join(docs, 'new.md'), 'mine'); real(f); };
+  let r;
+  try {
+    r = require('../src/lib/log').quietly(() => require('../src/commands/sync').run({
+      cwd: dd, templateAiDir: path.join(__dirname, '..', 'template', '.ai'),
+      instructionsPath: path.join(__dirname, '..', 'agent-instructions.md'), dry: false, global: false,
+    }));
+  } finally { fs.unlinkSync = real; }
+  assert.strictEqual(fs.readFileSync(path.join(docs, 'new.md'), 'utf8'), 'mine');
+  assert.deepStrictEqual(r.result, { status: 'ok', changes: [] });
+  assert.ok(r.lines.includes('  kept: docs/ (something was added to it)'), r.lines.join('\n'));
 });
 
 // Folder with user content -> kept.
@@ -306,15 +381,6 @@ check('sync treats an _incoming/README.md directory as unmanaged and carries on'
 // No downgrades: rules newer than the shipped ones are never replaced.
 const newerBlock = '# mine\n<!-- BEGIN .ai-convention -->\n<!-- .ai-version 9.0.0 -->\nNEWER\n<!-- END .ai-convention -->\n';
 const oldBlock = '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n';
-// Every path under dir with its content (null for a folder).
-function tree(dir, rel = '') {
-  return fs.readdirSync(path.join(dir, rel), { withFileTypes: true })
-    .sort((a, b) => (a.name < b.name ? -1 : 1))
-    .flatMap((e) => {
-      const p = path.join(rel, e.name);
-      return e.isDirectory() ? [[p, null], ...tree(dir, p)] : [[p, fs.readFileSync(path.join(dir, p), 'utf8')]];
-    });
-}
 const syncAt = (cwd, args = [], env = {}) => spawnSync(process.execPath, [CLI, 'sync', ...args],
   { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
 // A project with work pending: a missing folder, a stale folder and a stale block.
@@ -323,7 +389,7 @@ function pending() {
   runSync(dir);
   fs.rmSync(path.join(dir, '.ai', 'audits'), { recursive: true });
   fs.mkdirSync(path.join(dir, '.ai', 'oldfolder'));
-  fs.writeFileSync(path.join(dir, '.ai', 'oldfolder', 'README.md'), '# old\n');
+  fs.writeFileSync(path.join(dir, '.ai', 'oldfolder', 'README.md'), shippedText('data', 'README.md'));
   fs.writeFileSync(path.join(dir, 'GEMINI.md'), oldBlock);
   return dir;
 }

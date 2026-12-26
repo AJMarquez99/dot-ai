@@ -187,7 +187,7 @@ async function syncTests() {
   old(path.join(r, 'app'));
   old(path.join(r, 'lib'));
   fs.rmSync(path.join(r, 'lib', '.ai', 'notes'), { recursive: true });
-  write(path.join(r, 'lib', '.ai', 'oldfolder', 'README.md'), '# old\n');
+  write(path.join(r, 'lib', '.ai', 'oldfolder', 'README.md'), read(FILES.templateAiDir, 'data', 'README.md'));
   write(path.join(r, 'lib', 'GEMINI.md'), 'no block here\n');
   current(path.join(r, 'site'));
   fs.mkdirSync(path.join(r, 'stray', '.ai', 'plans'), { recursive: true });

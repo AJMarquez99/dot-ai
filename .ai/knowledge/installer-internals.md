@@ -176,6 +176,16 @@ prints `newer rules (x.y.z) — upgrade dot-ai; nothing changed in this project`
 on its own, also with exit `1`.
 dot-ai 1.3.0 and older don't know the version line and can still overwrite newer text.
 
+## Removing folders
+
+`sync` removes a folder that dot-ai doesn't ship only if nobody wrote anything in it: it is empty, or
+holds nothing but a `README.md` that is exactly a shipped text (a template, its managed block alone,
+or a v1.0.0 README) and a `.gitignore` that is empty or a shipped one (`pristineFiles` in
+`src/commands/sync.js`, `isPristine` in `src/lib/folder-readme.js`). An older or edited managed block
+doesn't count, so when in doubt the folder stays. The files are deleted by name and then the folder
+with `rmdir`, never recursively, so something added in between survives. `doctor` calls a folder
+stale by the same check.
+
 ## Links inside `.ai/`
 
 A link can point anywhere, including in a project somebody else made, so `init`, `sync` and

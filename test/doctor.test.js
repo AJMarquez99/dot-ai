@@ -43,7 +43,7 @@ check('doctor flags a .gitignore missing the _* rule', () => {
 
 d = tmp(); scaffold(d);
 fs.mkdirSync(path.join(d, '.ai', 'bogus'));
-fs.writeFileSync(path.join(d, '.ai', 'bogus', 'README.md'), '# x\n');
+fs.writeFileSync(path.join(d, '.ai', 'bogus', 'README.md'), fs.readFileSync(path.join(d, '.ai', 'data', 'README.md')));
 check('doctor reports a stale non-canonical folder', () => {
   const r = doctor(d);
   assert.ok(!r.ok, 'should exit non-zero');

@@ -73,4 +73,16 @@ function refreshReadme(readmePath, templatePath, folder, dry) {
   return action;
 }
 
-module.exports = { FOLDER_BEGIN, FOLDER_END, extractBlock, legacyText, planRefresh, refreshReadme };
+// Is `text` a README just as dot-ai wrote it, with nothing of the user's: one of the
+// `shipped` templates, its managed block alone, or a v1.0.0 README? Anything else,
+// an older or changed block included, may hold somebody's words.
+function isPristine(text, shipped) {
+  const known = [
+    ...shipped.flatMap((tpl) => [lf(tpl), extractBlock(tpl)]),
+    ...fs.readdirSync(LEGACY_DIR).map((f) => legacyText(path.basename(f, '.md'))),
+  ];
+  const own = lf(text).trimEnd();
+  return known.some((k) => k && k.trimEnd() === own);
+}
+
+module.exports = { FOLDER_BEGIN, FOLDER_END, extractBlock, isPristine, legacyText, planRefresh, refreshReadme };

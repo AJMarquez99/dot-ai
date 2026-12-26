@@ -6,27 +6,45 @@ const { copyTree, isLink, skipLinked } = require('../lib/scaffold');
 const { log } = require('../lib/log');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
-const { FOLDER_BEGIN, FOLDER_END, refreshReadme } = require('../lib/folder-readme');
+const { FOLDER_BEGIN, FOLDER_END, isPristine, refreshReadme } = require('../lib/folder-readme');
 const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 const { blockVersion, compareVersions } = require('../lib/version-line');
 
-// True if a folder has no user content — it holds at most README.md and/or .gitignore
-// (an empty folder also qualifies). Such folders are safe to prune.
-function onlyScaffoldFiles(dir) {
-  const entries = fs.readdirSync(dir);
-  return entries.every((e) => e === 'README.md' || e === '.gitignore');
+// The names in a folder that sync may remove: none, or a README.md and .gitignore
+// that are just as dot-ai wrote them. Null if there is anything else in it, or if that
+// can't be told: then somebody may have written it, and the folder stays.
+function pristineFiles(dir, templateAiDir) {
+  const read = (shipped) => fs.readFileSync(shipped, 'utf8');
+  const readmes = [...folderTemplates(templateAiDir), path.join(templateAiDir, 'templates', 'folder-README.md')];
+  const gitignores = ['', ...fs.readdirSync(templateAiDir)].map((name) => path.join(templateAiDir, name, 'gitignore'))
+    .filter((shipped) => fs.existsSync(shipped));
+  const checks = {
+    'README.md': (text) => isPristine(text, readmes.map(read)),
+    '.gitignore': (text) => ['', ...gitignores.map(read)].some((known) => known.trimEnd() === text.replace(/\r\n/g, '\n').trimEnd()),
+  };
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const ours = entries.every((e) => e.isFile() && Object.hasOwn(checks, e.name)
+      && checks[e.name](readProjectFile(path.join(dir, e.name))));
+    return ours ? entries.map((e) => e.name) : null;
+  } catch { return null; }
 }
 
-// False if a folder has a README that can't or mustn't be read: its content can't be judged.
-function readableReadme(dir) {
-  if (!fs.readdirSync(dir).includes('README.md')) return true;
-  try { readProjectFile(path.join(dir, 'README.md')); return true; } catch { return false; }
+// Remove a folder that holds only `names`. Never recursive, so whatever was added
+// to it in the meantime stays, and so does the folder: then false.
+function removeFolder(dir, names) {
+  for (const name of names) fs.unlinkSync(path.join(dir, name));
+  try { fs.rmdirSync(dir); } catch (e) {
+    if (e.code === 'ENOTEMPTY' || e.code === 'EEXIST') return false;
+    throw e;
+  }
+  return true;
 }
 
 // Remove non-manifest, non-_ folders that the template no longer defines and that
-// contain no user content. Never touches canonical, _-prefixed or linked folders.
+// nobody wrote anything in. Never touches canonical, _-prefixed or linked folders.
 // Returns a 'remove' change per folder removed (dry: that would be).
-function pruneStaleFolders(aiDir, dry) {
+function pruneStaleFolders(aiDir, templateAiDir, dry) {
   const changes = [];
   if (!fs.existsSync(aiDir)) return changes;
   for (const name of fs.readdirSync(aiDir)) {
@@ -39,14 +57,12 @@ function pruneStaleFolders(aiDir, dry) {
     const readme = path.join(full, 'README.md');
     const why = unusable(readme);
     if (why) { log(`  ${skipLine(why, path.relative(process.cwd(), readme))}`); continue; }
-    try {
-      if (!onlyScaffoldFiles(full)) continue;    // has user content
-    } catch { continue; }                        // unreadable folder: can't be judged
-    if (!readableReadme(full)) continue;
+    const names = pristineFiles(full, templateAiDir); // right before the removal
+    if (!names) continue;
+    if (dry) log(`  would remove stale folder: ${name}`);
+    else if (removeFolder(full, names)) log(`  removed stale folder: ${name}`);
+    else { log(`  kept: ${name}/ (something was added to it)`); continue; }
     changes.push({ kind: 'remove', path: full });
-    if (dry) { log(`  would remove stale folder: ${name}`); continue; }
-    fs.rmSync(full, { recursive: true, force: true });
-    log(`  removed stale folder: ${name}`);
   }
   return changes;
 }
@@ -208,7 +224,7 @@ function run(opts) {
   const changes = skipLinked(aiDir) ? [] : [
     ...copyTree(templateAiDir, aiDir, dry, [INCOMING]), // additive
     ...refreshFolderReadmes(templateAiDir, aiDir, dry), // managed README blocks
-    ...pruneStaleFolders(aiDir, dry),                   // reconcile (safe removals)
+    ...pruneStaleFolders(aiDir, templateAiDir, dry),    // reconcile (safe removals)
   ];
 
   // Resync existing convention blocks to the latest agent-instructions.md.
@@ -221,5 +237,5 @@ function run(opts) {
 }
 
 module.exports = {
-  run, syncGlobal, onlyScaffoldFiles, readableReadme, managedFiles, localConfigFiles, globalConfigFiles,
+  run, syncGlobal, pristineFiles, managedFiles, localConfigFiles, globalConfigFiles,
 };

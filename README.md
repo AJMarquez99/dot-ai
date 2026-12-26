@@ -66,7 +66,7 @@ otherwise there is simply no notice.
 |---|---|
 | `init` | Scaffold `.ai/` and optionally wire agent config (the default action) |
 | `wire` | Inject/update the convention block in `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` |
-| `sync` | Re-apply the latest scaffold, refresh folder README blocks, prune stale-empty folders, resync convention blocks; changes nothing in a project with newer rules (`--recursive` for every project below) |
+| `sync` | Re-apply the latest scaffold, refresh folder README blocks, remove unknown folders nobody wrote anything in, resync convention blocks; changes nothing in a project with newer rules (`--recursive` for every project below) |
 | `doctor` | Read-only structure/health diagnosis (and the ancestor cascade); asks git whether `_` files are really ignored and flags any already tracked; index health (stale/private/gitignored links, TODO rows) and stray plans-only layers; notes files waiting in `_incoming/`; reports out-of-date or newer rules, unfinished housekeeping (archive files past 90 days, lessons older than 60 days, unlisted files) and new releases (`--recursive` for one line per project) |
 | `archive <file>` | Move a file into `archive/` with a `YYYY-MM-DD_` prefix; private files (`_name`, or inside a `_` folder or `context/`) become `_YYYY-MM-DD_name` (`--retain` to exempt from prune); refuses when a private file would become committable |
 | `prune` | Delete `archive/` entries past the retention window (dry-run by default; `--force` to delete) |
