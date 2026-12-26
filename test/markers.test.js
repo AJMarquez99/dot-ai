@@ -69,12 +69,13 @@ check('extractBlock returns first block with canonical markers, or null', () => 
 });
 
 // Trimming and link matching must give what these regular expressions give, in linear time.
+// The limit is far above the usual few ms, for slow machines; quadratic code takes about a minute.
 const LONG = 400000;
 const fast = (name, fn) => check(`${name} in linear time`, () => {
   const start = process.hrtime.bigint();
   fn();
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
-  assert.ok(ms < 500, `${ms} ms`);
+  assert.ok(ms < 10000, `${ms} ms`);
 });
 // Every text of up to `max` characters from `chars`.
 function* texts(chars, max) {
