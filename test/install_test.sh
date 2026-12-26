@@ -601,7 +601,7 @@ template_ignore_naming_case() {
 incoming_fresh_case() {
   name="$1"; shift; runner="$1"; shift
   work=$(mktemp -d); cd "$work"
-  $runner --no-md >/dev/null 2>&1
+  $runner --no-md >/dev/null 2>&1 || fail "$name: first run exited non-zero"
   [ -f .ai/_incoming/README.md ] || fail "$name: .ai/_incoming/README.md not created"
   [ -f .ai/_incoming/.gitignore ] || fail "$name: .ai/_incoming/.gitignore not created"
   [ -e .ai/_incoming/gitignore ] && fail "$name: undotted .ai/_incoming/gitignore leaked"
@@ -665,7 +665,7 @@ incoming_ignored_case() {
   work=$(mktemp -d); cd "$work"
   git init -q .
   mkdir .ai; printf '# none\n' > .ai/.gitignore
-  $runner --no-md >/dev/null 2>&1
+  $runner --no-md >/dev/null 2>&1 || fail "$name: run exited non-zero"
   printf 'a,b\n' > .ai/_incoming/data.csv
   git -c core.excludesFile=/dev/null check-ignore -q .ai/_incoming/data.csv \
     || fail "$name: .ai/_incoming/data.csv is not ignored"

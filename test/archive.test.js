@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 let failures = 0;
@@ -15,11 +15,9 @@ function check(name, fn) {
 function tmp() { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dotai-arch-'))); }
 function scaffold(d) { execFileSync(process.execPath, [CLI, 'sync'], { cwd: d, stdio: 'ignore' }); }
 function archive(cwd, args, now = '2026-06-14') {
-  try {
-    execFileSync(process.execPath, [CLI, 'archive', ...args],
-      { cwd, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, DOT_AI_NOW: now } });
-    return { ok: true };
-  } catch (e) { return { ok: false, stderr: (e.stderr || '').toString() }; }
+  const r = spawnSync(process.execPath, [CLI, 'archive', ...args],
+    { cwd, encoding: 'utf8', env: { ...process.env, DOT_AI_NOW: now } });
+  return { ok: r.status === 0, stderr: r.stderr };
 }
 const exists = (...p) => fs.existsSync(path.join(...p));
 
@@ -100,6 +98,7 @@ for (const [src, flags, expected] of [
   ['plans/_foo.md', [], '_2026-06-14_foo.md'],
   ['plans/_foo.md', ['--retain'], '_2026-06-14_foo_retain.md'],
   ['plans/_drafts/foo.md', [], '_2026-06-14_foo.md'],
+  ['_incoming/foo.md', ['--retain'], '_2026-06-14_foo_retain.md'],
   ['plans/foo.md', [], '2026-06-14_foo.md'],
 ]) {
   d = tmp(); scaffold(d);
@@ -124,7 +123,10 @@ d = tmp(); scaffold(d);
 place(d, 'plans/_dup.md');
 const second = place(d, 'plans/_drafts/dup.md');
 check('archive dry-run and clobber refusal work for private names', () => {
-  assert.ok(archive(d, ['.ai/plans/_dup.md', '--dry-run']).ok);
+  const preview = archive(d, ['.ai/plans/_dup.md', '--dry-run']);
+  assert.ok(preview.ok, preview.stderr);
+  assert.ok(preview.stderr.includes('would archive: .ai/plans/_dup.md -> .ai/archive/_2026-06-14_dup.md'),
+    preview.stderr);
   assert.ok(!exists(d, '.ai', 'archive', '_2026-06-14_dup.md'), 'dry-run writes nothing');
   assert.ok(archive(d, ['.ai/plans/_dup.md']).ok);
   assert.ok(!archive(d, ['.ai/plans/_drafts/dup.md']).ok, 'should exit non-zero');

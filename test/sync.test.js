@@ -241,9 +241,13 @@ const sync = (cwd) => spawnSync(process.execPath, [CLI, 'sync'], { cwd, encoding
 
 d = tmp();
 runSync(d);
+const scaffoldOnly = () => fs.readdirSync(incoming(d)).sort()
+  .map((n) => [n, fs.readFileSync(incoming(d, n), 'utf8')]);
+const afterFirst = scaffoldOnly();
 runSync(d);
 check('two syncs keep an _incoming/ holding only scaffold files', () => {
-  assert.ok(exists(incoming(d, 'README.md')) && exists(incoming(d, '.gitignore')));
+  assert.deepStrictEqual(afterFirst.map(([n]) => n), ['.gitignore', 'README.md']);
+  assert.deepStrictEqual(scaffoldOnly(), afterFirst);
 });
 
 d = tmp();
@@ -264,7 +268,7 @@ const resUser = sync(d);
 check('sync leaves an unmarked _incoming/README.md alone and silent', () => {
   assert.strictEqual(resUser.status, 0, resUser.stderr);
   assert.strictEqual(fs.readFileSync(incoming(d, 'README.md'), 'utf8'), userReadme);
-  assert.ok(!/(customized README|README block).*_incoming/.test(resUser.stderr), resUser.stderr);
+  assert.ok(!resUser.stderr.split('\n').some((l) => l.includes('_incoming/README.md')), resUser.stderr);
 });
 
 d = tmp();

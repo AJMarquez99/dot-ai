@@ -18,8 +18,8 @@ project-scoped intelligence. It is **not** specific to any single agent.
 | `lessons/` | What we just learned (→ becomes a guideline) | `notes/` (lessons are actionable rules) |
 | `notes/` | What might be worth a look later | `lessons/` (notes aren't actionable yet) |
 | `context/` | The live working state / handoff | `knowledge/` (context is disposable) |
-| `archive/` | Historical records (date-stamped, 90-day retention) | — |
 | `_incoming/` | What files are waiting to be used or sorted (gitignored) | `notes/` (thoughts, not files) |
+| `archive/` | Historical records (date-stamped, 90-day retention) | — |
 
 **The how-triangle:** `scripts/` *runs*, `runbooks/` is *followed*, the optional `skills/` is
 *invoked by the LLM*. A runbook commonly references a script for its automatable steps.

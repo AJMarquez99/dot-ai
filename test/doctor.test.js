@@ -335,6 +335,7 @@ check('doctor counts top-level entries waiting in _incoming/ (exit 0)', () => {
   const r = doctorErr(d);
   assert.ok(r.ok, r.stderr);
   assert.ok(r.stderr.includes('  \u00b7 3 item(s) waiting in _incoming/\n'), r.stderr);
+  assert.ok(r.stderr.indexOf('waiting in _incoming/') < r.stderr.indexOf('no problems found'), r.stderr);
 });
 
 fs.rmSync(path.join(d, '.ai', 'lessons'), { recursive: true });
@@ -344,6 +345,13 @@ check('the waiting note also prints beside problems, without counting as one', (
   assert.ok(r.stderr.includes('3 item(s) waiting in _incoming/'), r.stderr);
   assert.ok(r.stderr.includes('\n1 problem(s) found.'), r.stderr);
 });
+
+d = tmp(); scaffold(d);
+incomingFile(d, 'a.csv');
+const nested = path.join(d, 'proj');
+fs.mkdirSync(nested);
+scaffold(nested);
+check('only the nearest layer is counted', () => quiet(nested));
 
 d = tmp(); scaffold(d);
 check('fresh scaffold: nothing waiting', () => quiet(d));
