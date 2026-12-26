@@ -17,6 +17,7 @@ const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
 const { managedFiles, globalConfigFiles, onlyScaffoldFiles, readableReadme } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
 const { git, ignoredEntries } = require('../lib/git-ignore');
+const { log } = require('../lib/log');
 
 // A problem is { text, fix }; fix says what repairs it and so which hint is shown:
 // 'sync' | 'git' | 'index' | 'hand' (no hint: the text says what to do).
@@ -320,7 +321,7 @@ function hints({ problems, place, aiDir, rules }) {
 // opts: { cwd, templateAiDir, instructionsPath }
 async function run(opts) {
   const result = inspect(opts);
-  if (!result) { console.error('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
+  if (!result) { log('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
   const { aiDir, chain, problems, info, place } = result;
   const user = globalState({ ...opts, syncGlobal: syncGlobalCommand(place, aiDir) });
   // One upgrade line for project and global files together, with the highest version.
@@ -328,23 +329,24 @@ async function run(opts) {
   const todo = [...result.todo.filter((l) => l !== newerLine(result.newer)), ...user.todo];
   if (newer) todo.unshift(newerLine(newer));
 
-  console.error(`dot-ai doctor — ${path.relative(opts.cwd, aiDir) || '.ai'}`);
+  log(`dot-ai doctor — ${path.relative(opts.cwd, aiDir) || '.ai'}`);
   if (chain.length > 1) {
-    console.error('  cascade (broad → specific):');
-    [...chain].reverse().forEach((ai) => console.error(`    - ${ai}`));
+    log('  cascade (broad → specific):');
+    [...chain].reverse().forEach((ai) => log(`    - ${ai}`));
   }
-  for (const line of [...info, ...todo]) console.error(`  · ${line}`);
+  for (const line of [...info, ...todo]) log(`  · ${line}`);
   if (problems.length === 0) {
-    console.error(todo.length ? `  ✓ structure is fine — ${todo.length} thing(s) to tidy up` : '  ✓ no problems found');
+    log(todo.length ? `  ✓ structure is fine — ${todo.length} thing(s) to tidy up` : '  ✓ no problems found');
   } else {
-    for (const p of problems) console.error(`  ✗ ${p.text}`);
-    console.error(`\n${problems.length} problem(s) found.`);
-    for (const h of hints(result)) console.error(`  ${h}`);
+    for (const p of problems) log(`  ✗ ${p.text}`);
+    log('');
+    log(`${problems.length} problem(s) found.`);
+    for (const h of hints(result)) log(`  ${h}`);
   }
   // Asked for after the local checks: they block, so a timer started before them
   // could expire before the reply is read. Last line; never changes the exit code.
   const notice = await require('../lib/update-check').releaseNotice();
-  if (notice) console.error(notice);
+  if (notice) log(notice);
   process.exit(problems.length ? 1 : 0);
 }
 

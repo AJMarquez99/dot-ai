@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { log, printable } = require('./log');
+const { log } = require('./log');
 
 // A link inside .ai/ can point anywhere, also in a project somebody else made, so
 // nothing is ever written through one. install.sh follows the same rules.
@@ -22,7 +22,7 @@ function linkTarget(aiDir) {
 function skipLinked(aiDir) {
   const target = linkTarget(aiDir);
   if (target === null) return false;
-  log(`  skip (link): ${path.relative(process.cwd(), aiDir)} -> ${printable(target)} — run dot-ai where the real folder is`);
+  log(`  skip (link): ${path.relative(process.cwd(), aiDir)} -> ${target} — run dot-ai where the real folder is`);
   return true;
 }
 

@@ -6,6 +6,7 @@ const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, FOLDER_ANSWERS } = require('../lib/structure');
 const idx = require('../lib/index-section');
 const { publicIgnored } = require('../lib/git-ignore');
+const { log } = require('../lib/log');
 
 // Report private / stale / gitignored-link entries, then add rows for unlisted `entries`.
 function updateIndexFile(dir, file, seed, entries, ignored, publicFile, dry) {
@@ -18,9 +19,9 @@ function updateIndexFile(dir, file, seed, entries, ignored, publicFile, dry) {
     text: cur, entries, ignored, isPublic: publicFile,
     exists: (top) => fs.existsSync(path.join(dir, top)),
   });
-  for (const r of a.privateEntries) console.error(`  private entry in public index: ${r} (${rel})`);
-  for (const r of a.stale) console.error(`  stale index entry: ${r} (${rel})`);
-  for (const r of a.linkedIgnored) console.error(`  linked entry is gitignored: ${r} (${rel}) — make it a name-only (local) row`);
+  for (const r of a.privateEntries) log(`  private entry in public index: ${r} (${rel})`);
+  for (const r of a.stale) log(`  stale index entry: ${r} (${rel})`);
+  for (const r of a.linkedIgnored) log(`  linked entry is gitignored: ${r} (${rel}) — make it a name-only (local) row`);
   const { missing } = a;
   if (exists && missing.length === 0) return;
   const next = idx.addEntries(cur, missing, {
@@ -28,9 +29,9 @@ function updateIndexFile(dir, file, seed, entries, ignored, publicFile, dry) {
     isLocal: (n) => ignored.has(n),
   });
   const what = exists ? `add ${missing.length} index row(s) to` : `create (${missing.length} row(s))`;
-  if (dry) { console.error(`  would ${what}: ${rel}`); return; }
+  if (dry) { log(`  would ${what}: ${rel}`); return; }
   fs.writeFileSync(file, crlf ? next.replace(/\n/g, '\r\n') : next);
-  console.error(`  ${exists ? `added ${missing.length} index row(s) to` : `created (${missing.length} row(s))`}: ${rel}`);
+  log(`  ${exists ? `added ${missing.length} index row(s) to` : `created (${missing.length} row(s))`}: ${rel}`);
 }
 
 // Fill the generic folder-README template for `name`: heading plus a real Answers
@@ -51,7 +52,7 @@ function indexFolder(aiDir, name, templateAiDir, opts, state) {
   if (!usingOwn) seed = seedFolderReadme(seed, name);
   const pubGit = publicIgnored(dir, pub);
   if (pubGit.note && !state.gitNoted) {
-    console.error(`  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
+    log(`  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
     state.gitNoted = true;
   }
   updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
@@ -61,7 +62,7 @@ function indexFolder(aiDir, name, templateAiDir, opts, state) {
   }
 }
 
-function fail(msg) { console.error(`index: ${msg}`); process.exit(2); }
+function fail(msg) { log(`index: ${msg}`); process.exit(2); }
 
 // opts: { cwd, templateAiDir, folder, private, dry }
 function run(opts) {
@@ -83,7 +84,7 @@ function run(opts) {
     names = [...FOLDERS, ...OPTIONAL_FOLDERS]
       .filter((f) => !UNINDEXED.includes(f) && fs.existsSync(path.join(aiDir, f)));
   }
-  console.error(`Indexing ${aiDir}…`);
+  log(`Indexing ${aiDir}…`);
   const state = { gitNoted: false }; // one git-unavailable note per run
   for (const n of names) indexFolder(aiDir, n, opts.templateAiDir, opts, state);
 }

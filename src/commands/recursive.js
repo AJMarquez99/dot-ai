@@ -6,11 +6,9 @@ const path = require('path');
 const readline = require('readline');
 const syncCmd = require('./sync');
 const doctorCmd = require('./doctor');
-const { log, printable, quietly } = require('../lib/log');
+const { log: say, quietly } = require('../lib/log');
 const { watchWrites, failureText } = require('../lib/failure');
 const { findProjects, layerState } = require('../lib/projects');
-
-const say = (line) => log(printable(line));
 
 const nameOf = (cwd, dir) => path.relative(cwd, dir) || '.';
 // Text with the paths below cwd made relative, and dot-ai's own template named as such.
