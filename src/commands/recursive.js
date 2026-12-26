@@ -6,11 +6,11 @@ const path = require('path');
 const readline = require('readline');
 const syncCmd = require('./sync');
 const doctorCmd = require('./doctor');
-const { log, quietly } = require('../lib/log');
+const { log, printable, quietly } = require('../lib/log');
+const { watchWrites, failureText } = require('../lib/failure');
 const { findProjects, layerState } = require('../lib/projects');
 
-// Names and messages can hold anything a folder name can, so no control characters.
-const say = (line) => log(line.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?'));
+const say = (line) => log(printable(line));
 
 const nameOf = (cwd, dir) => path.relative(cwd, dir) || '.';
 // Text with the paths below cwd made relative, and dot-ai's own template named as such.
@@ -70,34 +70,15 @@ function describe({ changes, dir }) {
   ].filter(Boolean).join(', ');
 }
 
-// The state of everything sync can write in a project (or of `files`), to tell
-// whether a run that failed had written something. Two levels of .ai/ are enough.
-function stateOf(files, aiDir) {
-  const seen = [];
-  const visit = (p, depth) => {
-    let st;
-    try { st = fs.statSync(p, { bigint: true }); } catch { seen.push(`${p} -`); return; }
-    seen.push(`${p} ${st.ino} ${st.size} ${st.mtimeNs}`);
-    if (!depth || !st.isDirectory()) return;
-    let names = [];
-    try { names = fs.readdirSync(p); } catch { /* unreadable */ }
-    for (const name of names) visit(path.join(p, name), depth - 1);
-  };
-  for (const f of files) visit(f, 0);
-  if (aiDir) visit(aiDir, 2);
-  return seen.join('\n');
-}
-
-// Sync one target ({ name, run, state }), never throwing: the target with
+// Sync one target ({ name, run, watch }), never throwing: the target with
 // { changes, lines, newer, error, partial } added.
 function attempt(target, dry) {
-  const before = dry ? null : target.state();
+  const wrote = dry ? () => false : target.watch();
   try {
     const { result, lines } = quietly(() => target.run(dry));
     return { ...target, changes: result.changes, lines, newer: result.newer, error: null, partial: false };
   } catch (e) {
-    const partial = !dry && target.state() !== before;
-    return { ...target, changes: [], lines: [], newer: null, error: e.message, partial };
+    return { ...target, changes: [], lines: [], newer: null, error: e.message, partial: wrote() };
   }
 }
 
@@ -108,7 +89,7 @@ const failed = (o) => Boolean(o.error || o.newer);
 
 // What to say about an outcome; `changed` describes its changes.
 function outcomeText(o, changed) {
-  if (o.error) return `failed${o.partial ? ' part-way' : ''} — ${o.error}`;
+  if (o.error) return failureText(o.error, o.partial);
   const newer = o.newer && `skipped — newer rules (${o.newer}), upgrade dot-ai`;
   return [o.changes.length && changed, newer].filter(Boolean).join('; ') || 'unchanged';
 }
@@ -136,7 +117,7 @@ async function sync(opts) {
   const targets = found.projects.map((dir) => ({
     name: nameOf(cwd, dir),
     dir,
-    state: () => stateOf(syncCmd.localConfigFiles(dir), path.join(dir, '.ai')),
+    watch: () => watchWrites(syncCmd.localConfigFiles(dir), path.join(dir, '.ai')),
     run: (dryRun) => {
       // It may have gone since it was found, and sync would scaffold it again.
       if (layerState(dir) !== 'project') throw new Error('its .ai/ is gone or was replaced');
@@ -146,7 +127,7 @@ async function sync(opts) {
   // Last, so that it runs once, after the projects.
   if (isGlobal) {
     targets.push({
-      name: 'global config', isGlobal, state: () => stateOf(syncCmd.globalConfigFiles()),
+      name: 'global config', isGlobal, watch: () => watchWrites(syncCmd.globalConfigFiles()),
       run: (dryRun) => syncCmd.syncGlobal({ instructionsPath, dry: dryRun }),
     });
   }
@@ -201,7 +182,7 @@ async function doctor(opts) {
       if (!r) throw new Error('its .ai/ is gone');
     } catch (e) {
       withProblems++;
-      say(`  ${name}: failed — ${shorten(opts, e.message)}`);
+      say(`  ${name}: ${shorten(opts, failureText(e.message))}`);
       continue;
     }
     if (r.problems.length) withProblems++;
@@ -215,9 +196,7 @@ async function doctor(opts) {
     say(`  ${name}: ${parts.join(', ') || 'ok'}`);
   }
 
-  // The suggested sync --global also syncs the current folder: see globalRules.
-  const place = layerState(cwd) ? 'here' : 'subfolder';
-  const rules = doctorCmd.globalRules({ ...opts, place });
+  const rules = doctorCmd.globalRules({ ...opts, syncGlobal: "'dot-ai sync --recursive --global'" });
   if (rules.length) say('  global config:');
   for (const line of rules) say(`    · ${line}`);
   saySkipped(cwd, found.skipped);

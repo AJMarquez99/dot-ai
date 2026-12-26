@@ -185,8 +185,8 @@ function syncGlobal({ instructionsPath, dry }, updated = new Set()) {
 
 // opts: { cwd, templateAiDir, instructionsPath, dry, global }
 // Returns { status: 'ok' | 'newer', changes: [{ kind: 'add' | 'update' | 'remove', path }] },
-// with the version in `newer` if some rules are newer; in a dry run, changes is what
-// would happen.
+// with the version in `newer` if some rules are newer (if the project's are, changes
+// holds user-level files only); in a dry run, changes is what would happen.
 function run(opts) {
   const { cwd, templateAiDir, instructionsPath, dry, global: isGlobal } = opts;
   const aiDir = path.join(cwd, '.ai');
@@ -196,8 +196,8 @@ function run(opts) {
   // Checked before any write: a project with newer rules is left entirely alone.
   const newer = newerProjectRules(cwd, block, templateAiDir);
   if (newer) {
-    log(`  newer rules (${newer}) — upgrade dot-ai; nothing changed`);
-    return outcome([], newer);
+    log(`  newer rules (${newer}) — upgrade dot-ai; nothing changed in this project`);
+    return outcome(isGlobal ? syncGlobal(opts).changes : [], newer);
   }
   const changes = [
     ...copyTree(templateAiDir, aiDir, dry, [INCOMING]), // additive
@@ -215,5 +215,5 @@ function run(opts) {
 }
 
 module.exports = {
-  run, syncGlobal, pruneStaleFolders, onlyScaffoldFiles, readableReadme, resyncBlock, managedFiles, localConfigFiles, globalConfigFiles,
+  run, syncGlobal, onlyScaffoldFiles, readableReadme, managedFiles, localConfigFiles, globalConfigFiles,
 };

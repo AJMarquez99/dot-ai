@@ -9,6 +9,8 @@ const { newerThan } = require('./version-line');
 const BEGIN = '<!-- BEGIN .ai-convention -->';
 const END = '<!-- END .ai-convention -->';
 const PLANS_DIR = '.ai/plans';
+const CLAUDE_SETTINGS = path.join('.claude', 'settings.local.json');
+const GEMINI_SETTINGS = path.join('.gemini', 'settings.json');
 
 // Prefer $HOME so tests can redirect it; fall back to os.homedir() (Windows).
 function homeDir() { return process.env.HOME || os.homedir(); }
@@ -87,10 +89,10 @@ function mergeJsonSetting(file, keyPath, value, dry) {
 // Point each selected tool's plan-mode output at .ai/plans (local-scoped).
 function writePlansSetting(want, dry) {
   if (want.claude) {
-    mergeJsonSetting(path.join('.claude', 'settings.local.json'), 'plansDirectory', PLANS_DIR, dry);
+    mergeJsonSetting(CLAUDE_SETTINGS, 'plansDirectory', PLANS_DIR, dry);
   }
   if (want.gemini) {
-    mergeJsonSetting(path.join('.gemini', 'settings.json'), 'general.plan.directory', PLANS_DIR, dry);
+    mergeJsonSetting(GEMINI_SETTINGS, 'general.plan.directory', PLANS_DIR, dry);
     if (!dry) {
       log(`  note: Gemini also needs a policy allowing writes to ${PLANS_DIR} —`);
       log('        add a rule under ~/.gemini/policies (not done automatically).');
@@ -102,6 +104,6 @@ function writePlansSetting(want, dry) {
 }
 
 module.exports = {
-  BEGIN, END, PLANS_DIR, homeDir, buildBlock, inject,
+  BEGIN, END, PLANS_DIR, CLAUDE_SETTINGS, GEMINI_SETTINGS, homeDir, buildBlock, inject,
   globalConfigFile, conventionInstalled, setDeep, mergeJsonSetting, writePlansSetting,
 };

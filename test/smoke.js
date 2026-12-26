@@ -42,6 +42,9 @@ check('--version matches package.json', v.ok && v.stdout.trim() === PKG.version)
 const h = run(['--help']);
 check('--help shows usage', h.ok && /Usage: dot-ai/.test(h.stdout));
 
+check('--help covers sync --global and the update check',
+  /with sync, update the rules there/.test(h.stdout) && /DOT_AI_NO_UPDATE_CHECK=1/.test(h.stdout));
+
 // --no-md scaffolds .ai/ and writes no MD.
 let d = tmp();
 check('--no-md exits 0', run(['--no-md'], { cwd: d }).ok);

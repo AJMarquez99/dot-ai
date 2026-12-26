@@ -42,11 +42,14 @@ dot-ai sync --global        # this project, plus the rules in your user-level co
 With npx there is nothing to install: `npx @ajmarquez99/dot-ai@latest sync`.
 
 - `sync --recursive` shows what would change and asks first; `--yes` skips the question. Without a
-  terminal and without `--yes` it only previews. Linked git worktrees are skipped.
+  terminal and without `--yes` it only previews. Linked git worktrees are skipped, and it doesn't
+  enter `node_modules`, `template(s)`, `fixtures` or `__fixtures__` folders.
 - Nothing is committed; review the diff and commit it yourself.
 - The first update to 1.4.0 changes the rules block and all folder READMEs once.
-- `sync` leaves a project with newer rules than yours alone. dot-ai 1.3.0 and older can still
-  overwrite them, so upgrade it everywhere you use it.
+  A config file without a final newline gets one when its block is updated.
+- `sync` leaves a project with newer rules than yours alone: it prints
+  `newer rules (x.y.z) — upgrade dot-ai; nothing changed in this project` and exits 1. dot-ai 1.3.0
+  and older can still overwrite them, so upgrade it everywhere you use it.
 - A new repo inside a folder that already has `.ai/` gets its own with `dot-ai init`.
 
 `dot-ai doctor` (or `doctor --recursive`) tells you when rules are out of date or a new release is

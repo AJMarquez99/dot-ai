@@ -167,11 +167,10 @@ function newRepoChecks(name, make) {
     assert.ok(!r.ok, 'the missing folder still fails');
     hasLine(r, `  · this repo has no .ai/ of its own — run 'dot-ai init' in ${repo} to add one`);
     hasLine(r, `  · showing results for ${path.join(dd, '.ai')}`);
-    hasLine(r, "  · rules are out of date: CLAUDE.md — run 'dot-ai sync' there");
-    assert.ok(/Run 'dot-ai sync' there to restore/.test(r.stderr), r.stderr);
-    for (const l of r.stderr.split('\n')) {
-      assert.ok(!(l.includes('dot-ai sync') && l.includes(`in ${dd}`)), l);
-    }
+    hasLine(r, `  · rules are out of date: CLAUDE.md — run 'dot-ai sync' in ${dd}`);
+    hasLine(r, `  Run 'dot-ai sync' in ${dd} to restore folders, READMEs, and the .gitignore rule.`);
+    const notes = r.stderr.split('\n').filter((l) => l.startsWith('  · '));
+    assert.ok(notes[0].includes('dot-ai init') && notes[1].includes('showing results for'), r.stderr);
     const i = inspect(cwd);
     assert.strictEqual(i.place, 'new-repo');
     assert.ok(!i.todo.some((t) => t.includes(NO_LAYER)), 'info, not a to-do');
@@ -273,6 +272,12 @@ check('away from the project folder, the global to-do says where to run sync', (
   const line = `global rules are out of date: ${file} — run 'dot-ai sync --global' from a folder that has its own .ai/`;
   const repo = sub(dir, 'app'); sub(repo, '.git');
   for (const cwd of [sub(dir, 'idea'), repo, path.join(dir, '.ai')]) hasLine(doctorErr(cwd, { HOME: home }), `  · ${line}`);
+});
+check('with only plans/ here, the global to-do says to run sync elsewhere', () => {
+  const { home, file } = homeWith(makeOld);
+  const dd = tmp(); sub(dd, '.ai', 'plans');
+  hasLine(doctorErr(dd, { HOME: home }),
+    `  · global rules are out of date: ${file} — run 'dot-ai sync --global' from a folder that has its own .ai/`);
 });
 check('newer project and global rules give one line with the highest version', () => {
   for (const [inProject, inGlobal] of [['9.0.0', '10.0.0'], ['10.0.0', '9.0.0'], ['10.0.0', '10.0.0']]) {
@@ -436,6 +441,16 @@ check('unreadable files and dangling links are skipped, never a crash', () => {
   assert.strictEqual(i.rules, 'current');
   assert.ok(/problem\(s\) found/.test(r.stderr), r.stderr);
   assert.ok(!/\n\s+at |Error:/.test(r.stderr), r.stderr);
+});
+
+if (POSIX && process.getuid() !== 0) check('an unreadable shipped folder is named as such, not as missing files', () => {
+  for (const [folder, mode] of [['knowledge', 0], ['context', 0], ['_incoming', 0], ['notes', 0o444]]) {
+    const dd = project(); const dir = path.join(dd, '.ai', folder);
+    fs.chmodSync(dir, mode);
+    const found = inspect(dd).problems;
+    fs.chmodSync(dir, 0o755);
+    assert.deepStrictEqual(found, [{ text: `can't read ${folder}/ — check its permissions`, fix: 'hand' }]);
+  }
 });
 
 check('an unreadable .ai/ does not crash doctor', () => {

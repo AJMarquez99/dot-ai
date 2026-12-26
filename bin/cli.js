@@ -20,6 +20,8 @@ const contextCmd = require('../src/commands/context');
 const promoteCmd = require('../src/commands/promote');
 const indexCmd = require('../src/commands/index');
 const recursiveCmd = require('../src/commands/recursive');
+const { printable } = require('../src/lib/log');
+const { watchWrites, failureText, isFileError } = require('../src/lib/failure');
 
 const SUBCOMMANDS = new Set(['init', 'wire', 'sync', 'archive', 'prune', 'doctor', 'context', 'resolve', 'promote', 'index']);
 
@@ -44,7 +46,8 @@ Tool targets (init/wire):
   --all          All of the above
 
 Options:
-  --global       Write the convention block to user-level config (~/.claude, ~/.gemini, ~/.codex)
+  --global       Write the convention block to user-level config (~/.claude, ~/.gemini, ~/.codex);
+                 with sync, update the rules there where they are already present
   --no-md        (init) Scaffold only: create .ai/ + READMEs, no MD or settings
   --no-plans     Don't set plansDirectory to .ai/plans
   --dry-run      Preview all changes without writing anything
@@ -59,6 +62,7 @@ Options:
   -h, --help     Show this help and exit
   -V, --version  Show version and exit
 
+doctor checks npm for a newer release; DOT_AI_NO_UPDATE_CHECK=1 turns that off.
 With no command and a TTY, runs 'init' interactively.`);
 }
 
@@ -284,6 +288,21 @@ async function runIndex(args) {
   indexCmd.run({ cwd: process.cwd(), templateAiDir: TEMPLATE_AI, folder, private: priv, dry: dryRun });
 }
 
+// Run init, wire or sync; a file-system error is one line and exit 1, not a stack trace.
+async function orFail(command, run, args) {
+  let wrote = () => false;
+  try {
+    const cwd = process.cwd();
+    const settings = [wiring.CLAUDE_SETTINGS, wiring.GEMINI_SETTINGS].map((f) => path.join(cwd, f));
+    wrote = watchWrites([...syncCmd.localConfigFiles(cwd), ...syncCmd.globalConfigFiles(), ...settings], path.join(cwd, '.ai'));
+    await run(args);
+  } catch (e) {
+    if (!isFileError(e)) throw e;
+    console.error(printable(`${command}: ${failureText(e.message, wrote())}`));
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.includes('-h') || argv.includes('--help')) { usage(); return; }
@@ -293,9 +312,9 @@ async function main() {
   const first = argv[0];
   if (first && SUBCOMMANDS.has(first)) {
     const rest = argv.slice(1);
-    if (first === 'init') return runInit(rest);
-    else if (first === 'wire') return runWire(rest);
-    else if (first === 'sync') return runSync(rest);
+    if (first === 'init') return orFail('init', runInit, rest);
+    else if (first === 'wire') return orFail('wire', runWire, rest);
+    else if (first === 'sync') return orFail('sync', runSync, rest);
     else if (first === 'archive') return runArchive(rest);
     else if (first === 'prune') return runPrune(rest);
     else if (first === 'doctor') return runDoctor(rest);
@@ -308,7 +327,7 @@ async function main() {
     process.exit(2);
   }
   // No subcommand: legacy/bare behavior → init.
-  return runInit(argv);
+  return orFail('init', runInit, argv);
 }
 
 if (require.main === module) {

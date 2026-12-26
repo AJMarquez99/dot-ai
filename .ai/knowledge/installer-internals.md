@@ -162,8 +162,10 @@ is `newer_rules` (awk), the JS side `newerThan` in `src/lib/version-line.js`; ch
 A malformed block is reported as malformed before any version is read.
 
 `sync` is stricter. Before writing anything it checks the config files and folder READMEs of the
-project, including folders this version doesn't ship; if any is newer it changes nothing there and
-exits `1`. A newer user-level file under `--global` is skipped on its own, also with exit `1`.
+project, including folders this version doesn't ship; if any is newer it changes nothing there,
+prints `newer rules (x.y.z) — upgrade dot-ai; nothing changed in this project` and exits `1`;
+`--global` still updates the user-level files. A newer user-level file under `--global` is skipped
+on its own, also with exit `1`.
 dot-ai 1.3.0 and older don't know the version line and can still overwrite newer text.
 
 ## Links inside `.ai/`
@@ -173,6 +175,15 @@ A link can point anywhere, including in a project somebody else made, so `init`,
 never prunes a linked folder. Both installers print `skip (link): <path>` (`isLink` in
 `src/lib/scaffold.js`; the `-L` checks in the scaffold loop). A `.ai/` that is itself a link is
 followed.
+
+## File-system errors
+
+When a file or folder can't be read or written, `init`, `wire` and `sync` print one line and exit `1`:
+`<command>: failed — <message>`, or `failed part-way` if something was already written
+(`orFail` in `bin/cli.js`; `sync --recursive` says the same per project, both through
+`src/lib/failure.js`). Any other error is a bug and keeps its stack trace. `install.sh` stops at the
+first failing command (`set -e`) with the system's own message, so here only the non-zero exit and
+the untouched file are the same.
 
 ## Git calls
 

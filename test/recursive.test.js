@@ -299,7 +299,7 @@ async function syncTests() {
       '  link: unchanged',
       '    skip (link): link/.ai/notes',
       '  new: skipped — newer rules (9.0.0), upgrade dot-ai',
-      '    newer rules (9.0.0) — upgrade dot-ai; nothing changed',
+      '    newer rules (9.0.0) — upgrade dot-ai; nothing changed in this project',
       'Nothing else to update.',
     ]);
   });
@@ -480,16 +480,17 @@ async function doctorTests() {
     assert.strictEqual(res.code, 0);
   });
 
-  await check('doctor: global rules once, with a location unless the folder has its own .ai/', async () => {
+  await check('doctor: global rules once, with a command that works in any folder', async () => {
     const file = path.join(HOME, '.claude', 'CLAUDE.md');
     write(file, BLOCK('OLD'));
     const d = tmp();
     current(path.join(d, 'a')); current(path.join(d, 'b'));
     const away = await doctor(d);
     assert.strictEqual(away.err.split('global rules are out of date').length, 2);
-    assert.match(away.err, /from a folder that has its own \.ai\//);
+    const line = `    \u00b7 global rules are out of date: ${file} \u2014 run 'dot-ai sync --recursive --global'`;
+    assert.ok(away.lines.includes(line), away.err);
     current(d);
-    assert.doesNotMatch((await doctor(d)).err, /from a folder that has its own/);
+    assert.ok((await doctor(d)).lines.includes(line));
     fs.rmSync(file);
   });
 }

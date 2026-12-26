@@ -29,6 +29,12 @@ const row = problem('index');
 function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
 function readDir(dir) { try { return fs.readdirSync(dir); } catch { return []; } }
 
+// Is `dir` a folder whose entries can't be listed or opened?
+function isLocked(dir) {
+  try { if (!fs.statSync(dir).isDirectory()) return false; } catch { return false; }
+  try { fs.accessSync(dir, fs.constants.R_OK | fs.constants.X_OK); return false; } catch { return true; }
+}
+
 // Collect problems with the nearest .ai/ tree (read-only).
 function diagnose(aiDir) {
   const problems = [];
@@ -38,9 +44,13 @@ function diagnose(aiDir) {
   const missing = (p, text) => (isLink(path.join(aiDir, p))
     ? hand(`broken link: .ai/${p} — fix or remove it by hand`) : sync(text));
   const linked = (folder) => isLink(path.join(aiDir, folder)); // sync adds nothing in it
+  // Nothing can be said about what is in these.
+  const locked = [...FOLDERS, INCOMING].filter((f) => !linked(f) && isLocked(path.join(aiDir, f)));
 
   // 1. Missing canonical folders.
   for (const f of FOLDERS) if (!has(f)) problems.push(missing(f, `missing folder: ${f}/`));
+
+  for (const f of locked) problems.push(hand(`can't read ${f}/ — check its permissions`));
 
   // 2. .gitignore + its _* local-prefix rule.
   if (!has('.gitignore')) {
@@ -53,13 +63,13 @@ function diagnose(aiDir) {
   }
 
   // 3. context/ contents should be gitignored.
-  if (has('context') && !linked('context') && !has('context/.gitignore')) {
+  if (has('context') && !linked('context') && !locked.includes('context') && !has('context/.gitignore')) {
     problems.push(missing('context/.gitignore', 'context/ has no .gitignore (its contents should be ignored)'));
   }
 
   // 4. Missing per-folder READMEs.
   for (const f of FOLDERS) {
-    if (has(f) && !linked(f) && !has(`${f}/README.md`)) problems.push(missing(`${f}/README.md`, `missing README: ${f}/README.md`));
+    if (has(f) && !linked(f) && !locked.includes(f) && !has(`${f}/README.md`)) problems.push(missing(`${f}/README.md`, `missing README: ${f}/README.md`));
   }
 
   // 5. Stale non-canonical folders (sync-removable candidates).
@@ -192,23 +202,21 @@ function projectRules(root, { templateAiDir, instructionsPath }, syncCmd) {
 }
 
 // State of the user-level config files: { newer, todo }, as in projectRules but with
-// the newer line left out of todo. sync --global also syncs the current folder, so
-// only at place 'here' is it suggested as is.
-function globalState({ instructionsPath, place }) {
+// the newer line left out of todo. syncGlobal is the command to suggest.
+function globalState({ instructionsPath, syncGlobal }) {
   const shipped = blockVersion(conventionBlock(instructionsPath), BEGIN, END);
   const files = distinct(globalConfigFiles().map((file) => ({ file })))
     .map(({ file }) => ({ file, ...ruleState({ file, begin: BEGIN, end: END, shipped, folder: null, refreshed: true }) }));
-  const where = place === 'here' ? '' : ' from a folder that has its own .ai/';
   const todo = [];
   for (const { file, state } of files) {
-    if (state === 'old') todo.push(`global rules are out of date: ${file} — run 'dot-ai sync --global'${where}`);
+    if (state === 'old') todo.push(`global rules are out of date: ${file} — run ${syncGlobal}`);
     if (state === 'malformed') todo.push(malformedLine(file));
   }
   return { newer: newestOf(files), todo };
 }
 
-// To-do lines for the user-level config files. opts: { instructionsPath, place };
-// place is inspect's.
+// To-do lines for the user-level config files. opts: { instructionsPath, syncGlobal };
+// syncGlobal is globalState's.
 function globalRules(opts) {
   const { newer, todo } = globalState(opts);
   return newer ? [newerLine(newer), ...todo] : todo;
@@ -241,10 +249,16 @@ function placeInfo({ place, repo }, aiDir) {
 }
 
 // The sync command to suggest. sync works in the current folder, so elsewhere it
-// needs a location; in another repo that stays vague, since init there comes first.
+// needs a location.
 function syncCommand(place, aiDir) {
-  if (place === 'here') return "'dot-ai sync'";
-  return place === 'new-repo' ? "'dot-ai sync' there" : `'dot-ai sync' in ${path.dirname(aiDir)}`;
+  return place === 'here' ? "'dot-ai sync'" : `'dot-ai sync' in ${path.dirname(aiDir)}`;
+}
+
+// The same for the user-level rules. sync --global also syncs the current folder, so
+// where that would scaffold a new .ai/, or fill a plans-only one, it needs a location.
+function syncGlobalCommand(place, aiDir) {
+  const where = place === 'here' && !plansOnly(aiDir) ? '' : ' from a folder that has its own .ai/';
+  return `'dot-ai sync --global'${where}`;
 }
 
 function housekeeping(aiDir) {
@@ -305,7 +319,7 @@ async function run(opts) {
   const result = inspect(opts);
   if (!result) { console.error('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
   const { aiDir, chain, problems, info, place } = result;
-  const user = globalState({ ...opts, place });
+  const user = globalState({ ...opts, syncGlobal: syncGlobalCommand(place, aiDir) });
   // One upgrade line for project and global files together, with the highest version.
   const newer = compareVersions(user.newer, result.newer) > 0 ? user.newer : result.newer;
   const todo = [...result.todo.filter((l) => l !== newerLine(result.newer)), ...user.todo];

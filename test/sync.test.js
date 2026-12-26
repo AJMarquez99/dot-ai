@@ -343,11 +343,16 @@ for (const [name, make] of [
     fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), oldBlock);
     const was = [tree(d), tree(home)];
     const r = syncAt(d, args, { HOME: home });
-    check(`sync ${args.join(' ')} with a newer ${name} changes nothing and exits 1`, () => {
+    const homeUpdated = args.includes('--global'); // the user-level files are not the project's
+    check(`sync ${args.join(' ')} with a newer ${name} leaves the project alone and exits 1`, () => {
       assert.strictEqual(r.status, 1, r.stderr);
-      assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed\n'), r.stderr);
+      assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed in this project\n'), r.stderr);
       assert.ok(!r.stderr.includes('Done'), r.stderr);
-      assert.deepStrictEqual([tree(d), tree(home)], was);
+      assert.deepStrictEqual(tree(d), was[0]);
+      if (!homeUpdated) return assert.deepStrictEqual(tree(home), was[1]);
+      const cfg = path.join(home, '.claude', 'CLAUDE.md');
+      assert.ok(r.stderr.endsWith(`  updated block in: ${cfg}\n`), r.stderr);
+      assert.ok(!fs.readFileSync(cfg, 'utf8').includes('OLD'));
     });
   }
 }
@@ -385,7 +390,7 @@ for (const args of [[], ['--dry-run']]) {
   const r = syncAt(d, args);
   check(`sync ${args.join(' ')} keeps a README-only unknown folder with newer rules and exits 1`, () => {
     assert.strictEqual(r.status, 1, r.stderr);
-    assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed\n'), r.stderr);
+    assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed in this project\n'), r.stderr);
     assert.deepStrictEqual(tree(d), was);
     assert.ok(exists(d, '.ai', 'future', 'README.md'));
   });
@@ -571,6 +576,62 @@ check('sync still works in an .ai/ that is itself a link', () => {
   assert.strictEqual(syncAt(dd).status, 0);
   assert.ok(exists(out, 'knowledge', 'README.md'));
 });
+
+// A file-system error is one line and exit 1, never a stack trace.
+if (process.platform !== 'win32' && process.getuid() !== 0) {
+  const cli = (cwd, args, home) => spawnSync(process.execPath, [CLI, ...args],
+    { cwd, encoding: 'utf8', env: { ...process.env, HOME: home || tmp() } });
+  const failsWith = (r, start) => {
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.ok(!/\n\s+at /.test(r.stderr), r.stderr);
+    const last = r.stderr.trimEnd().split('\n').pop();
+    assert.ok(last.startsWith(start), r.stderr);
+    assert.strictEqual(r.stderr.split('EACCES').length, 2, r.stderr);
+  };
+  const base = tmp();
+  runSync(base);
+  const copy = () => { const dd = tmp(); fs.cpSync(base, dd, { recursive: true }); return dd; };
+  const withMode = (file, mode, fn) => {
+    const was = fs.statSync(file).mode;
+    fs.chmodSync(file, mode);
+    try { fn(); } finally { fs.chmodSync(file, was); }
+  };
+  for (const cmd of ['sync', 'init']) {
+    check(`${cmd} with an unreadable shipped folder says so in one line`, () => {
+      const dd = copy();
+      withMode(path.join(dd, '.ai', 'notes'), 0, () => failsWith(cli(dd, [cmd]), `${cmd}: failed \u2014 EACCES`));
+      fs.rmSync(path.join(dd, '.ai', 'archive'), { recursive: true }); // added before the failure
+      withMode(path.join(dd, '.ai', 'notes'), 0, () => failsWith(cli(dd, [cmd]), `${cmd}: failed part-way \u2014 EACCES`));
+    });
+  }
+  check('sync with an unreadable shipped README changes nothing and says so in one line', () => {
+    const dd = copy();
+    fs.rmSync(path.join(dd, '.ai', 'archive'), { recursive: true });
+    withMode(readme(dd, 'notes'), 0, () => failsWith(cli(dd, ['sync']), 'sync: failed \u2014 EACCES'));
+    assert.ok(!exists(dd, '.ai', 'archive'));
+  });
+  check('no command counts as init', () => {
+    const dd = tmp();
+    withMode(dd, 0o555, () => failsWith(cli(dd, ['--no-md']), 'init: failed \u2014 EACCES'));
+  });
+  check('wire says whether an earlier file was written', () => {
+    const dd = tmp(), home = tmp();
+    const file = path.join(dd, 'GEMINI.md');
+    fs.writeFileSync(file, oldBlock);
+    withMode(file, 0o444, () => {
+      failsWith(cli(dd, ['wire', '--gemini'], home), 'wire: failed \u2014 EACCES');
+      failsWith(cli(dd, ['wire', '--claude', '--gemini'], home), 'wire: failed part-way \u2014 EACCES');
+    });
+  });
+  check('sync --global counts an updated project as part-way', () => {
+    const dd = copy(), home = tmp();
+    fs.writeFileSync(path.join(dd, 'CLAUDE.md'), oldBlock);
+    const file = path.join(home, '.claude', 'CLAUDE.md');
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, oldBlock);
+    withMode(file, 0o444, () => failsWith(cli(dd, ['sync', '--global'], home), 'sync: failed part-way \u2014 EACCES'));
+  });
+}
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nSYNC OK');
 process.exit(failures ? 1 : 0);

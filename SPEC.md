@@ -53,8 +53,8 @@ committed, with in-flight scratch kept local via `_`.
 
 The managed text carries a version line, and `dot-ai sync` brings a project up to date (see the
 [README](./README.md#updating)). A linked folder or README inside `.ai/` is left alone by `init`,
-`sync` and `install.sh`, since a link can point anywhere. Files in `.ai/` with newer rules than the
-running version are never replaced.
+`sync` and `install.sh`, since a link can point anywhere. Managed text with newer rules than the
+running version is never replaced.
 
 ## Nested cascade & global `~/.ai/`
 
