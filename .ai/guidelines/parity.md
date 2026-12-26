@@ -33,11 +33,17 @@ not. Known divergences, all of which still produce identical output:
 | Block replace | `awk` line-based state machine (trims a trailing `\r`, a leading UTF-8 BOM on record 1 only, and surrounding spaces/tabs off each record, requires well-formed non-nested `BEGIN`/`END` pairs, replaces each pair's body via `getline` from a temp file), warns and leaves the file untouched on a malformed block | the same line-based state machine, hand-rolled in JS in `src/lib/markers.js` (`replaceBlocks`: `split('\n')`, same CR/BOM/trim normalization, same pair-validity scan, same replace-and-rejoin with `\n`) — deliberately not a regex against raw text, so the two can't diverge on where a line boundary falls | Same replaced bytes (a BOM on a replaced record 1 is kept as the output's first bytes), idempotent, same malformed-block warning |
 | JSON merge | `jq`, else `node`, else `python3`; skip if none | pure-JS `JSON.parse`/`setDeep`/`JSON.stringify` | Same key set, 2-space indent, trailing `\n` |
 | Home dir | `$HOME` | `process.env.HOME \|\| os.homedir()` | Same global target path |
-| Block source | `printf` wraps `cat agent-instructions.md` | template-literal wraps `readFileSync(...).trimEnd()` | Byte-identical block |
+| Block source | `printf` wraps `cat agent-instructions.md`, with a blank line before `END` | `buildBlock` wraps the `.trimEnd()`ed text, with a blank line before `END` | Byte-identical block |
+| Newer rules | `newer_rules` (awk) | `newerThan` in `src/lib/version-line.js` | A block with a higher `.ai-version` line than the shipped one is left alone, with the same message and exit `0` |
+| Links in `.ai/` | `[ -L ]` in the scaffold loop | `isLink` (`lstat`) in `src/lib/scaffold.js` | A linked folder or `README.md` is never written through; same `skip (link)` line |
 
 The temp-file `getline` in `install.sh` is **not** an optional style choice — BSD/macOS `awk` rejects
 a multi-line value passed via `-v`, so the block cannot be inlined. See
 [`contributing.md`](./contributing.md) for the full POSIX/Node constraint list.
+
+The version line is part of the shipped text, so both installers copy it as is; the rules for
+changing it, and why the Node side runs git only through `git()` in `src/lib/git-ignore.js`, are in
+[`installer-internals.md`](../knowledge/installer-internals.md).
 
 ## Byte-for-byte hazards (already regression-guarded)
 

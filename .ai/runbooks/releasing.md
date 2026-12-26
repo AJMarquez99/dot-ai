@@ -75,6 +75,15 @@ against what changed since the last release:
 - **minor** (`1.0.0` → `1.1.0`): new command/flag/capability, backward compatible.
 - **major** (`1.0.0` → `2.0.0`): a breaking change to commands, flags, output, or the `.ai/` layout.
 
+No version line in the managed text may be higher than the version being released, or `doctor` and
+`sync` would treat this release's own rules as coming from a later one. List the ones in use:
+
+```sh
+grep -rhE '^<!-- \.ai-version ' agent-instructions.md template/.ai | sort | uniq -c
+```
+
+**Stop if any is higher than `X.Y.Z`.**
+
 Confirm the slot is free (`npm view @ajmarquez99/dot-ai versions`), then:
 
 ```sh

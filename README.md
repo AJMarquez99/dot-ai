@@ -28,6 +28,33 @@ npx @ajmarquez99/dot-ai
 
 > Latest unreleased from source: `npm i -g github:AJMarquez99/dot-ai`.
 
+## Updating
+
+Upgrade the package the way you installed it, then update your project from its root:
+
+```sh
+npm install -g @ajmarquez99/dot-ai@latest
+dot-ai sync                 # this project
+dot-ai sync --recursive     # every project in or below this folder
+dot-ai sync --global        # this project, plus the rules in your user-level config
+```
+
+With npx there is nothing to install: `npx @ajmarquez99/dot-ai@latest sync`.
+
+- `sync --recursive` shows what would change and asks first; `--yes` skips the question. Without a
+  terminal and without `--yes` it only previews. Linked git worktrees are skipped.
+- Nothing is committed; review the diff and commit it yourself.
+- The first update to 1.4.0 changes the rules block and all folder READMEs once.
+- `sync` leaves a project with newer rules than yours alone. dot-ai 1.3.0 and older can still
+  overwrite them, so upgrade it everywhere you use it.
+- A new repo inside a folder that already has `.ai/` gets its own with `dot-ai init`.
+
+`dot-ai doctor` (or `doctor --recursive`) tells you when rules are out of date or a new release is
+out. For the release check it makes one request to the public npm registry, which sends just the
+package name; no other `dot-ai` command goes online. It is silent on failure, and off when
+`DOT_AI_NO_UPDATE_CHECK=1` or `CI` is set. It needs npm's address to resolve through normal DNS;
+otherwise there is simply no notice.
+
 ## Commands
 
 `dot-ai` is a small command suite (run `dot-ai --help` for flags):
@@ -36,8 +63,8 @@ npx @ajmarquez99/dot-ai
 |---|---|
 | `init` | Scaffold `.ai/` and optionally wire agent config (the default action) |
 | `wire` | Inject/update the convention block in `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` |
-| `sync` | Re-apply the latest scaffold, refresh folder README blocks, prune stale-empty folders, resync convention blocks |
-| `doctor` | Read-only structure/health diagnosis (and the ancestor cascade); asks git whether `_` files are really ignored and flags any already tracked; index health (stale/private/gitignored links, TODO rows) and stray plans-only layers; notes files waiting in `_incoming/` |
+| `sync` | Re-apply the latest scaffold, refresh folder README blocks, prune stale-empty folders, resync convention blocks; changes nothing in a project with newer rules (`--recursive` for every project below) |
+| `doctor` | Read-only structure/health diagnosis (and the ancestor cascade); asks git whether `_` files are really ignored and flags any already tracked; index health (stale/private/gitignored links, TODO rows) and stray plans-only layers; notes files waiting in `_incoming/`; reports out-of-date or newer rules, unfinished housekeeping (archive files past 90 days, lessons older than 60 days, unlisted files) and new releases (`--recursive` for one line per project) |
 | `archive <file>` | Move a file into `archive/` with a `YYYY-MM-DD_` prefix; private files (`_name`, or inside a `_` folder or `context/`) become `_YYYY-MM-DD_name` (`--retain` to exempt from prune); refuses when a private file would become committable |
 | `prune` | Delete `archive/` entries past the retention window (dry-run by default; `--force` to delete) |
 | `context` | Print the effective `.ai/` cascade for the current directory (alias: `resolve`) |
@@ -99,11 +126,14 @@ The installer appends a marked block to your agent's config file:
 
 ```markdown
 <!-- BEGIN .ai-convention -->
-…contents of agent-instructions.md…
+<!-- .ai-version 1.4.0 -->
+
+…the rest of agent-instructions.md…
+
 <!-- END .ai-convention -->
 ```
 
-Re-running the installer updates just that block — your other instructions are never touched.
+The `.ai-version` line names the release in which that text last changed. Re-running the installer updates just that block — your other instructions are never touched.
 
 **Adding your own instructions.** Put anything personal *below* the `<!-- END .ai-convention -->`
 marker. The installer only ever rewrites the region between the markers, so content after `END`
@@ -111,7 +141,10 @@ survives every reinstall and never gets duplicated:
 
 ```markdown
 <!-- BEGIN .ai-convention -->
+<!-- .ai-version 1.4.0 -->
+
 …installer-managed convention…
+
 <!-- END .ai-convention -->
 
 ## My instructions

@@ -68,7 +68,9 @@ by `isManagedIncoming` in `src/commands/sync.js`).
 
 ## Block injection — the trickiest parity point
 
-Both build the same block: `BEGIN` marker, the contents of `agent-instructions.md`, `END` marker.
+Both build the same block: `BEGIN` marker, the contents of `agent-instructions.md`, a blank line,
+`END` marker. The blank line is how Prettier leaves it, so a formatter doesn't change the block
+(`buildBlock` in `src/lib/wiring.js`; the `printf` in `inject`).
 
 Both sides implement the **same line-based marker state machine**, not a regex against raw text, so
 they can't diverge on where a line boundary or `$` falls. Each record (line) is normalized the same
@@ -120,9 +122,68 @@ gets the same duplicate-block warning as the shell side.
 If you touch newline handling on either side, run the parity case — it's the canary.
 
 Note the shell reads `agent-instructions.md` inline per-inject via `cat` inside the block-file
-construction in `inject`; JS reads it once into `instructions` with `.trimEnd()` and reuses it
-(`wire.run` in `src/commands/wire.js`; `sync.js` reads it separately). `runInit`/`runWire` in `cli.js` only build `want` and delegate. The `.trimEnd()` plus the shell's `printf '%s\n'` framing are what keep the marker
-lines aligned.
+construction in `inject`; JS builds the block once with `buildBlock`, which trims the end of the
+text, and reuses it (`wire.run` in `src/commands/wire.js`; `sync.js` builds its own). `runInit`/`runWire`
+in `cli.js` only build `want` and delegate. `.trimEnd()` there and `$(cat …)` plus `printf` here are
+what keep the marker lines aligned.
+
+## Version line and newer rules
+
+The first line inside every managed block is `<!-- .ai-version x.y.z -->`: the convention block
+(from `agent-instructions.md`) and each folder README under `template/.ai/`, including
+`templates/folder-README.md`. Both installers copy it as part of the text.
+
+The number is the release in which **that text** last changed, not the package version. Change it
+only when that text changes, and set it to the next release. No version line means older than any
+version. Only a whole line in exactly this form counts, and numbers are compared as numbers.
+
+[`../../test/managed-text.json`](../../test/managed-text.json) records each managed file's version
+and the SHA-256 of its text, so `test/template.test.js` fails when text changes without a new
+version. To update it: set the version line, format the text as Prettier's defaults would, then copy
+the version and the hash into the JSON. The hash covers the whole of `agent-instructions.md` and only
+the managed block of a README, with LF line endings. This prints the hashes:
+
+```sh
+node -e "const fs=require('fs'),c=require('crypto'),fr=require('./src/lib/folder-readme');for(const f of Object.keys(require('./test/managed-text.json'))){const t=fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n');console.log(c.createHash('sha256').update(f==='agent-instructions.md'?t:fr.extractBlock(t)).digest('hex'),f)}"
+```
+
+**A newer block is never replaced.** When a config file's block has a higher version than the one
+shipped, `init`, `wire` and `install.sh` leave that file alone, print
+`skip: <file> has newer rules (x.y.z) — upgrade dot-ai`, and carry on with exit `0`. The shell side
+is `newer_rules` (awk), the JS side `newerThan` in `src/lib/version-line.js`; change both together.
+A malformed block is reported as malformed before any version is read.
+
+`sync` is stricter. Before writing anything it checks the config files and folder READMEs of the
+project, including folders this version doesn't ship; if any is newer it changes nothing there and
+exits `1`. A newer user-level file under `--global` is skipped on its own, also with exit `1`.
+dot-ai 1.3.0 and older don't know the version line and can still overwrite newer text.
+
+## Links inside `.ai/`
+
+A link can point anywhere, including in a project somebody else made, so `init`, `sync` and
+`install.sh` never write through a folder or `README.md` inside `.ai/` that is a link, and `sync`
+never prunes a linked folder. Both installers print `skip (link): <path>` (`isLink` in
+`src/lib/scaffold.js`; the `-L` checks in the scaffold loop). A `.ai/` that is itself a link is
+followed.
+
+## Git calls
+
+Every git call goes through `git()` in `src/lib/git-ignore.js`. A project can come with a git repo
+planted inside `.ai/`, whose config names programs for git to run, and `doctor` and `index` run git
+there. `git()` passes these on every call:
+
+| Setting | Stops |
+|---|---|
+| `safe.bareRepository=explicit` (git 2.38+) | using a folder that is itself a bare repo |
+| `core.fsmonitor=false` | the `core.fsmonitor` program |
+| `GIT_NO_LAZY_FETCH=1` (git 2.45+) | a partial clone fetching missing objects, which can run `remote.*.uploadpack`, `core.sshCommand`, an `ext::` url or a credential program |
+| `GIT_ALLOW_PROTOCOL=none` | the same fetch on older git, which then can't connect |
+| `fetch.bundleURI=` | a bundle address, which is tried first and asks for passwords anyway |
+
+It also forces the C locale, because `doctor` matches one of git's messages. The `git log` call in
+`src/lib/housekeeping.js` adds `log.showSignature=false`, which stops the signature program. These
+cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what else a new subcommand
+can run before adding it. On git older than 2.38 the bare-repo setting has no effect.
 
 ## Path resolution and `--global`
 
