@@ -38,7 +38,7 @@ npx @ajmarquez99/dot-ai
 | `wire` | Inject/update the convention block in `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` |
 | `sync` | Re-apply the latest scaffold, refresh folder README blocks, prune stale-empty folders, resync convention blocks |
 | `doctor` | Read-only structure/health diagnosis (and the ancestor cascade); asks git whether `_` files are really ignored and flags any already tracked; index health (stale/private/gitignored links, TODO rows) and stray plans-only layers; notes files waiting in `_incoming/` |
-| `archive <file>` | Move a file into `archive/` with a `YYYY-MM-DD_` prefix; private files (`_name`, or inside a `_` folder) become `_YYYY-MM-DD_name` (`--retain` to exempt from prune); refuses when a private file would become committable |
+| `archive <file>` | Move a file into `archive/` with a `YYYY-MM-DD_` prefix; private files (`_name`, or inside a `_` folder or `context/`) become `_YYYY-MM-DD_name` (`--retain` to exempt from prune); refuses when a private file would become committable |
 | `prune` | Delete `archive/` entries past the retention window (dry-run by default; `--force` to delete) |
 | `context` | Print the effective `.ai/` cascade for the current directory (alias: `resolve`) |
 | `promote <file> <up\|down\|global\|path>` | Copy (or `--move`) a file to another cascade layer |

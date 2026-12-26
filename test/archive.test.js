@@ -99,6 +99,9 @@ for (const [src, flags, expected] of [
   ['plans/_foo.md', ['--retain'], '_2026-06-14_foo_retain.md'],
   ['plans/_drafts/foo.md', [], '_2026-06-14_foo.md'],
   ['_incoming/foo.md', ['--retain'], '_2026-06-14_foo_retain.md'],
+  ['context/foo.md', [], '_2026-06-14_foo.md'],
+  ['context/sub/foo.md', ['--retain'], '_2026-06-14_foo_retain.md'],
+  ['plans/context/foo.md', [], '2026-06-14_foo.md'],
   ['plans/foo.md', [], '2026-06-14_foo.md'],
 ]) {
   d = tmp(); scaffold(d);
@@ -136,14 +139,16 @@ check('archive dry-run and clobber refusal work for private names', () => {
 // The archived private file must stay ignored by the shipped .ai/.gitignore alone.
 d = tmp(); scaffold(d);
 execFileSync('git', ['init', '-q'], { cwd: d, stdio: 'ignore' });
-place(d, 'plans/_foo.md');
-check('archived private file is still gitignored', () => {
-  const r = archive(d, ['.ai/plans/_foo.md']);
-  assert.ok(r.ok, r.stderr);
-  assert.ok(exists(d, '.ai', 'archive', '_2026-06-14_foo.md'), 'private name expected');
-  execFileSync('git', ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-q',
-    '.ai/archive/_2026-06-14_foo.md'], { cwd: d, stdio: 'ignore' });
-});
+for (const [src, dest] of [['plans/_foo.md', '_2026-06-14_foo.md'], ['context/state.md', '_2026-06-14_state.md']]) {
+  place(d, src);
+  check(`archived ${src} is still gitignored`, () => {
+    const r = archive(d, [`.ai/${src}`]);
+    assert.ok(r.ok, r.stderr);
+    assert.ok(exists(d, '.ai', 'archive', dest), 'private name expected');
+    execFileSync('git', ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-q',
+      `.ai/archive/${dest}`], { cwd: d, stdio: 'ignore' });
+  });
+}
 
 // Refuse when a file git ignores now would become committable in archive/.
 // Global and system excludes are neutralised so only the project's rules apply.
@@ -158,15 +163,15 @@ function project({ repo = true, rule = true } = {}) {
 }
 const archived = (dir) => fs.readdirSync(path.join(dir, '.ai', 'archive')).sort();
 
-for (const flags of [[], ['--dry-run']]) {
+for (const [src, ...flags] of [['_incoming/secret.csv'], ['_incoming/secret.csv', '--dry-run'], ['context/state.md']]) {
   d = project({ rule: false });
-  const secret = place(d, '_incoming/secret.csv');
+  const secret = place(d, src);
   const untouchedArchive = archived(d);
-  check(`archive ${flags[0] || '(real run)'} refuses to make an ignored file committable`, () => {
-    const r = archive(d, ['.ai/_incoming/secret.csv', ...flags]);
+  check(`archive ${[src, ...flags].join(' ')} refuses to make an ignored file committable`, () => {
+    const r = archive(d, [`.ai/${src}`, ...flags]);
     assert.ok(!r.ok, 'should exit non-zero');
     assert.strictEqual(r.code, 2);
-    for (const part of ['_incoming/secret.csv', '_*', '.ai/.gitignore', 'dot-ai doctor']) {
+    for (const part of [src, '_*', '.ai/.gitignore', 'dot-ai doctor']) {
       assert.ok(r.stderr.includes(part), `missing "${part}" in: ${r.stderr}`);
     }
     assert.ok(fs.existsSync(secret), 'source must remain');

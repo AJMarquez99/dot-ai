@@ -47,8 +47,8 @@ One test: **is the content regenerable?**
 ## Archive policy
 
 - **When:** move completed plans, outdated knowledge, superseded guidelines to `archive/` immediately.
-- **Naming:** prefix with archive date — `YYYY-MM-DD_original-name.md`. A private `_name.md` becomes
-  `_YYYY-MM-DD_name.md`, so it stays gitignored.
+- **Naming:** prefix with archive date — `YYYY-MM-DD_original-name.md`. A private `_name.md`,
+  or a file from `context/`, becomes `_YYYY-MM-DD_name.md`, so it stays gitignored.
 - **Retention:** deleted after 90 days unless the filename includes `_retain`.
 
 ## Optional extension folders

@@ -34,8 +34,10 @@ function run(opts) {
   const base = path.basename(abs);
   if (DATED.test(base)) { console.error(`archive: ${base} already has a YYYY-MM-DD_ prefix.`); process.exit(2); }
 
-  // git ignores names starting with _, so a private file must keep a leading one.
-  const isPrivate = rel.split(path.sep).some((s) => s.startsWith('_'));
+  // git ignores names starting with _, so a private file must keep (or gain) a leading one.
+  // context/ files are ignored by their folder, which they lose here.
+  const segments = rel.split(path.sep);
+  const isPrivate = segments[0].toLowerCase() === 'context' || segments.some((s) => s.startsWith('_'));
   let name = isPrivate ? `_${today()}_${base.replace(/^_/, '')}` : `${today()}_${base}`;
   if (retain) {
     const ext = path.extname(name);
@@ -49,7 +51,7 @@ function run(opts) {
     process.exit(2);
   }
 
-  // _incoming/ ignores itself, so without the _* rule archiving from it would expose the file.
+  // _incoming/ and context/ ignore their own files, so without the _* rule archiving would expose them.
   // When git can't answer, carry on.
   if (isPrivate) {
     const relDest = path.join('archive', name);
