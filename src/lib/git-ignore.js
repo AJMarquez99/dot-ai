@@ -1,5 +1,7 @@
 // src/lib/git-ignore.js
 'use strict';
+const fs = require('fs');
+const path = require('path');
 const { spawnSync } = require('child_process');
 
 // A project can come with a git repo of its own inside .ai/, and its config can name
@@ -31,10 +33,27 @@ function git(args, cwd, input, timeout) {
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 
+// The ignored ones of `names` from a single git call, or null if that can't tell.
+// The paths are absolute, so that git refuses them if `dir` is outside its work tree.
+function quickIgnored(dir, names) {
+  // git reads a leading ':' as pathspec syntax, and git() trims a leading space.
+  if (!names.length || names.some((n) => /^[:\s]/.test(n))) return null;
+  let real;
+  try { real = fs.realpathSync(dir); } catch { return null; }
+  const byPath = new Map(names.map((n) => [`${real}${path.sep}${n}`, n]));
+  const r = git(['check-ignore', '-z', '--stdin'], dir, `${[...byPath.keys()].join('\0')}\0`);
+  if (r.status === 1) return new Set();
+  if (r.status !== 0) return null;
+  const ignored = r.out.split('\0').filter(Boolean).map((p) => byPath.get(p));
+  return ignored.includes(undefined) ? null : new Set(ignored);
+}
+
 // Which of `names` (relative to `dir`; dirs may end in '/') does git ignore?
-// One check-ignore spawn. Tracked paths are never reported (a force-added file is
+// One git call if all is well; more only to find the reason. Tracked paths are never reported (a force-added file is
 // shareable). Returns { git: false, reason } when git can't answer.
 function classify(dir, names) {
+  const quick = quickIgnored(dir, names);
+  if (quick) return { git: true, ignored: quick };
   const inside = git(['rev-parse', '--is-inside-work-tree'], dir);
   if (!inside.ok) return { git: false, reason: 'git could not be run' };
   if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
@@ -56,4 +75,9 @@ function publicIgnored(dir, names) {
   return { ignored: c.ignored, note: null };
 }
 
-module.exports = { SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored };
+// publicIgnored without the note: no names, no git call.
+function ignoredEntries(dir, names) {
+  return names.length ? publicIgnored(dir, names).ignored : new Set();
+}
+
+module.exports = { SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored, ignoredEntries };

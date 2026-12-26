@@ -16,7 +16,7 @@ const { today } = require('../lib/dates');
 const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
 const { managedFiles, globalConfigFiles, onlyScaffoldFiles, readableReadme } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
-const { git, publicIgnored } = require('../lib/git-ignore');
+const { git, ignoredEntries } = require('../lib/git-ignore');
 
 // A problem is { text, fix }; fix says what repairs it and so which hint is shown:
 // 'sync' | 'git' | 'index' | 'hand' (no hint: the text says what to do).
@@ -113,7 +113,7 @@ function diagnoseIndexes(aiDir) {
       problems.push(hand(`${scan.blocks} managed blocks in ${rel} — remove the extras by hand`));
     }
     const a = idx.auditIndex({
-      text, entries: pub, ignored: publicIgnored(dir, pub).ignored, isPublic: true,
+      text, entries: pub, ignored: ignoredEntries(dir, pub), isPublic: true,
       exists: (top) => fs.existsSync(path.join(dir, top)),
     });
     for (const r of a.privateEntries) problems.push(row(`private entry in public index: ${r} (${rel})`));

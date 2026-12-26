@@ -53,6 +53,72 @@ check('publicIgnored: no git -> empty set + note', () => {
 check('publicIgnored: normal repo -> ignored names', () => {
   assert.deepStrictEqual([...gi.publicIgnored(k, ['local.md', 'a.md']).ignored], ['local.md']);
 });
+// classify's answer, asked the plain way: rev-parse first, then names as they are.
+function reference(dir, names) {
+  const inside = gi.git(['rev-parse', '--is-inside-work-tree'], dir);
+  if (!inside.ok) return { git: false, reason: 'git could not be run' };
+  if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
+  if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
+  const r = gi.git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
+  if (r.status === 1) return { git: true, ignored: new Set() };
+  if (r.status !== 0) return { git: false, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
+  return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
+}
+function withEnv(env, fn) {
+  const saved = { ...process.env };
+  Object.assign(process.env, env);
+  try { return fn(); } finally {
+    for (const key of Object.keys(env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
+}
+const NAMES = ['drafts/', 'local.md', 'a.md', 'tracked.md', 'README.md'];
+// A repo whose k/ is like the one above; `change` may break it.
+function repo(change = () => {}) {
+  const r = tmp(); g(r, 'init', '-q');
+  fs.cpSync(k, path.join(r, 'k'), { recursive: true });
+  change(r);
+  return path.join(r, 'k');
+}
+const elsewhere = tmp();
+fs.writeFileSync(path.join(elsewhere, '.gitignore'), 'a.md\n');
+const CASES = {
+  'normal repo': [repo()],
+  'no repo': [(() => { const r = tmp(); fs.cpSync(k, r, { recursive: true }); return r; })()],
+  'no git on PATH': [repo(), { PATH: tmp() }],
+  'broken GIT_DIR': [repo(), { GIT_DIR: '/nowhere' }],
+  'bare repo planted in the folder': [repo((r) => g(path.join(r, 'k'), 'init', '-q', '--bare', '.'))],
+  'inside .git': [repo((r) => fs.cpSync(k, path.join(r, '.git', 'k'), { recursive: true })).replace(/k$/, '.git/k')],
+  'missing folder': [path.join(elsewhere, 'gone')],
+  'work tree elsewhere (config)': [repo((r) => g(r, 'config', 'core.worktree', elsewhere))],
+  'work tree elsewhere (env)': [repo(), { GIT_DIR: path.join(d, '.git'), GIT_WORK_TREE: elsewhere }],
+  'corrupt index': [repo((r) => fs.writeFileSync(path.join(r, '.git', 'index'), 'junk'))],
+  'folder reached through a link': [(() => { const l = path.join(tmp(), 'l'); fs.symlinkSync(repo(), l); return l; })()],
+  'odd names': [repo(), {}, [':a.md', ' local.md', 'local.md', 'n\nl.md', '*.md']],
+};
+for (const [name, [dir, env = {}, names = NAMES]] of Object.entries(CASES)) {
+  check(`classify answers as if it asked rev-parse first: ${name}`, () => withEnv(env, () => {
+    assert.deepStrictEqual(gi.classify(dir, names), reference(dir, names));
+  }));
+}
+
+if (process.platform !== 'win32') {
+  // A git that logs each call, then runs the real one.
+  const bin = tmp(), calls = path.join(bin, 'calls');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho x >> '${calls}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const spawns = (fn) => {
+    fs.writeFileSync(calls, '');
+    withEnv({ PATH: `${bin}${path.delimiter}${process.env.PATH}` }, fn);
+    return fs.readFileSync(calls, 'utf8').length / 2;
+  };
+  check('one git call for a folder with entries, none for one without', () => {
+    assert.strictEqual(spawns(() => gi.classify(k, NAMES)), 1);
+    assert.strictEqual(spawns(() => assert.deepStrictEqual([...gi.ignoredEntries(k, ['local.md', 'a.md'])], ['local.md'])), 1);
+    assert.strictEqual(spawns(() => assert.strictEqual(gi.ignoredEntries(k, []).size, 0)), 0);
+  });
+}
+
 check('every git call in src/ goes through the guarded helper', () => {
   const src = path.join(__dirname, '..', 'src');
   const users = ['lib', 'commands'].flatMap((d2) => fs.readdirSync(path.join(src, d2)).map((f) => `${d2}/${f}`))
