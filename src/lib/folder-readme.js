@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const markers = require('./markers');
+const { log } = require('./log');
 
 // Folder READMEs = a convention-managed block (refreshed by `sync`) + user-owned
 // remainder (the ## Index and any project prose). Same idea as the .ai-convention
@@ -53,18 +54,18 @@ function refreshReadme(readmePath, templatePath, folder, dry) {
   const { action, text, blocks } = planRefresh(
     raw, fs.readFileSync(templatePath, 'utf8'), legacyText(folder));
   const rel = path.relative(process.cwd(), readmePath);
-  if (blocks > 1) console.error(`  warning: ${blocks} managed blocks in ${rel} — remove the extras by hand`);
+  if (blocks > 1) log(`  warning: ${blocks} managed blocks in ${rel} — remove the extras by hand`);
   if (action === 'malformed') {
-    console.error(`  warning: ${rel} has an incomplete or malformed .ai-folder block — not modified`);
+    log(`  warning: ${rel} has an incomplete or malformed .ai-folder block — not modified`);
     return action;
   }
   if (action === 'customized') {
-    console.error(`  skip (customized README, no managed block): ${rel}`);
+    log(`  skip (customized README, no managed block): ${rel}`);
   } else if (action !== 'unchanged') {
     const verb = action === 'migrated' ? 'migrate' : 'update';
-    if (dry) { console.error(`  would ${verb} README block: ${rel}`); return action; }
+    if (dry) { log(`  would ${verb} README block: ${rel}`); return action; }
     fs.writeFileSync(readmePath, /\r\n/.test(raw) ? text.replace(/\n/g, '\r\n') : text); // keep the file's EOL
-    console.error(`  ${action} README block: ${rel}`);
+    log(`  ${action} README block: ${rel}`);
   }
   return action;
 }

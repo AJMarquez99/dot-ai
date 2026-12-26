@@ -19,6 +19,7 @@ const doctorCmd = require('../src/commands/doctor');
 const contextCmd = require('../src/commands/context');
 const promoteCmd = require('../src/commands/promote');
 const indexCmd = require('../src/commands/index');
+const recursiveCmd = require('../src/commands/recursive');
 
 const SUBCOMMANDS = new Set(['init', 'wire', 'sync', 'archive', 'prune', 'doctor', 'context', 'resolve', 'promote', 'index']);
 
@@ -47,6 +48,8 @@ Options:
   --no-md        (init) Scaffold only: create .ai/ + READMEs, no MD or settings
   --no-plans     Don't set plansDirectory to .ai/plans
   --dry-run      Preview all changes without writing anything
+  --recursive    (sync, doctor) Cover every project in or below the current folder
+  --yes          (sync --recursive) Update without asking
   --retain       (archive) Mark the archived file _retain (exempt from prune)
   --force        (prune) Actually delete (prune previews by default)
   --days N       (prune) Retention window in days (default 90)
@@ -186,13 +189,23 @@ async function runWire(args) {
 }
 
 async function runSync(args) {
-  let dryRun = false, isGlobal = false;
+  let dryRun = false, isGlobal = false, recursive = false, yes = false;
   for (const a of args) {
     if (a === '--dry-run') dryRun = true;
     else if (a === '--global') isGlobal = true;
+    else if (a === '--recursive') recursive = true;
+    else if (a === '--yes') yes = true;
     else { console.error(`Unknown option: ${a}`); process.exit(2); }
   }
+  if (yes && !recursive) { console.error('--yes only applies to sync --recursive'); process.exit(2); }
   refuseInsideAiLayer();
+  if (recursive) {
+    process.exitCode = await recursiveCmd.sync({
+      cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS,
+      dry: dryRun, yes, global: isGlobal, isTTY: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+    });
+    return;
+  }
   const { status } = syncCmd.run({
     cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS,
     dry: dryRun, global: isGlobal,
@@ -230,8 +243,14 @@ async function runPrune(args) {
 }
 
 async function runDoctor(args) {
-  for (const a of args) { console.error(`Unknown option: ${a}`); process.exit(2); }
-  await doctorCmd.run({ cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS });
+  let recursive = false;
+  for (const a of args) {
+    if (a === '--recursive') recursive = true;
+    else { console.error(`Unknown option: ${a}`); process.exit(2); }
+  }
+  const opts = { cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS };
+  if (recursive) process.exit(await recursiveCmd.doctor(opts));
+  await doctorCmd.run(opts);
 }
 
 async function runContext(args) {

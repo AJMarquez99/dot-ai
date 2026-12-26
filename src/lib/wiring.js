@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const markers = require('./markers');
+const { log } = require('./log');
 const { newerThan } = require('./version-line');
 
 const BEGIN = '<!-- BEGIN .ai-convention -->';
@@ -24,23 +25,23 @@ function inject(target, block, dry) {
   if (cur !== null && cur.includes(BEGIN)) {
     const r = markers.replaceBlocks(cur, BEGIN, END, block);
     if (r.status !== 'ok') {
-      console.error(`  warning: ${target} has an incomplete or malformed convention block — not modified`);
+      log(`  warning: ${target} has an incomplete or malformed convention block — not modified`);
       return 'malformed';
     }
-    if (r.blocks > 1) console.error(`  warning: ${r.blocks} convention blocks in ${target} — remove the extras by hand`);
+    if (r.blocks > 1) log(`  warning: ${r.blocks} convention blocks in ${target} — remove the extras by hand`);
     const newer = newerThan(cur, block, BEGIN, END);
-    if (newer) { console.error(`  skip: ${target} has newer rules (${newer}) — upgrade dot-ai`); return 'newer'; }
-    if (r.text === cur) { console.error(`  unchanged: ${target}`); return 'unchanged'; }
-    if (dry) { console.error(`  would inject convention block -> ${target}`); return 'updated'; }
+    if (newer) { log(`  skip: ${target} has newer rules (${newer}) — upgrade dot-ai`); return 'newer'; }
+    if (r.text === cur) { log(`  unchanged: ${target}`); return 'unchanged'; }
+    if (dry) { log(`  would inject convention block -> ${target}`); return 'updated'; }
     fs.writeFileSync(target, r.text);
-    console.error(`  updated block in: ${target}`);
+    log(`  updated block in: ${target}`);
     return 'updated';
   }
-  if (dry) { console.error(`  would inject convention block -> ${target}`); return 'appended'; }
+  if (dry) { log(`  would inject convention block -> ${target}`); return 'appended'; }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   if (cur !== null) fs.writeFileSync(target, cur.replace(/\n?$/, '\n') + '\n' + block + '\n');
   else fs.writeFileSync(target, block + '\n');
-  console.error(`  appended block to: ${target}`);
+  log(`  appended block to: ${target}`);
   return 'appended';
 }
 
@@ -68,19 +69,19 @@ function setDeep(obj, keyPath, value) {
 }
 
 function mergeJsonSetting(file, keyPath, value, dry) {
-  if (dry) { console.error(`  would set ${keyPath}=${value} in: ${file}`); return; }
+  if (dry) { log(`  would set ${keyPath}=${value} in: ${file}`); return; }
   let data = {};
   if (fs.existsSync(file)) {
     const raw = fs.readFileSync(file, 'utf8').trim();
     if (raw) {
       try { data = JSON.parse(raw); }
-      catch { console.error(`  skip (invalid JSON): ${file}`); return; }
+      catch { log(`  skip (invalid JSON): ${file}`); return; }
     }
   }
   setDeep(data, keyPath, value);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
-  console.error(`  set ${keyPath}=${value} in: ${file}`);
+  log(`  set ${keyPath}=${value} in: ${file}`);
 }
 
 // Point each selected tool's plan-mode output at .ai/plans (local-scoped).
@@ -91,12 +92,12 @@ function writePlansSetting(want, dry) {
   if (want.gemini) {
     mergeJsonSetting(path.join('.gemini', 'settings.json'), 'general.plan.directory', PLANS_DIR, dry);
     if (!dry) {
-      console.error(`  note: Gemini also needs a policy allowing writes to ${PLANS_DIR} —`);
-      console.error('        add a rule under ~/.gemini/policies (not done automatically).');
+      log(`  note: Gemini also needs a policy allowing writes to ${PLANS_DIR} —`);
+      log('        add a rule under ~/.gemini/policies (not done automatically).');
     }
   }
   if (want.codex) {
-    console.error('  note: Codex has no plans-directory setting; skipping.');
+    log('  note: Codex has no plans-directory setting; skipping.');
   }
 }
 

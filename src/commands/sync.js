@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { copyTree } = require('../lib/scaffold');
+const { log } = require('../lib/log');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
 const { FOLDER_BEGIN, FOLDER_END, refreshReadme } = require('../lib/folder-readme');
@@ -37,9 +38,9 @@ function pruneStaleFolders(aiDir, dry) {
     if (!onlyScaffoldFiles(full)) continue;      // has user content
     if (!readableReadme(full)) continue;
     changes.push({ kind: 'remove', path: full });
-    if (dry) { console.error(`  would remove stale folder: ${name}`); continue; }
+    if (dry) { log(`  would remove stale folder: ${name}`); continue; }
     fs.rmSync(full, { recursive: true, force: true });
-    console.error(`  removed stale folder: ${name}`);
+    log(`  removed stale folder: ${name}`);
   }
   return changes;
 }
@@ -144,20 +145,52 @@ function newerProjectRules(root, block, templateAiDir) {
   return found;
 }
 
+// Resync the blocks in the config files that have one: { changes, newer }, where
+// newer is the highest version that was left alone for being newer, or null.
+// updated holds the real paths already counted: a dry run must not count a
+// symlinked file twice.
+function resyncConfigs(files, block, dry, updated) {
+  const changes = [];
+  let newer = null;
+  for (const f of files) {
+    const result = resyncBlock(f, block, dry);
+    if (result === 'newer') {
+      const version = blockVersion(fs.readFileSync(f, 'utf8'), BEGIN, END);
+      if (compareVersions(version, newer) > 0) newer = version;
+    }
+    if (result !== 'updated') continue;
+    const real = fs.realpathSync(f);
+    if (!updated.has(real)) changes.push({ kind: 'update', path: f });
+    updated.add(real);
+  }
+  return { changes, newer };
+}
+
+// run's result; `newer` is there only with status 'newer'.
+const outcome = (changes, newer) => (newer ? { status: 'newer', changes, newer } : { status: 'ok', changes });
+
+// The user-level config files only. opts: { instructionsPath, dry }; returns what run does.
+function syncGlobal({ instructionsPath, dry }, updated = new Set()) {
+  const block = buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
+  const { changes, newer } = resyncConfigs(globalConfigFiles(), block, dry, updated);
+  return outcome(changes, newer);
+}
+
 // opts: { cwd, templateAiDir, instructionsPath, dry, global }
-// Returns { status: 'ok' | 'newer', changes: [{ kind: 'add' | 'update' | 'remove', path }] };
-// in a dry run, changes is what would happen.
+// Returns { status: 'ok' | 'newer', changes: [{ kind: 'add' | 'update' | 'remove', path }] },
+// with the version in `newer` if some rules are newer; in a dry run, changes is what
+// would happen.
 function run(opts) {
   const { cwd, templateAiDir, instructionsPath, dry, global: isGlobal } = opts;
   const aiDir = path.join(cwd, '.ai');
   const block = buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
 
-  console.error('Syncing .ai/ scaffold…');
+  log('Syncing .ai/ scaffold…');
   // Checked before any write: a project with newer rules is left entirely alone.
   const newer = newerProjectRules(cwd, block, templateAiDir);
   if (newer) {
-    console.error(`  newer rules (${newer}) — upgrade dot-ai; nothing changed`);
-    return { status: 'newer', changes: [] };
+    log(`  newer rules (${newer}) — upgrade dot-ai; nothing changed`);
+    return outcome([], newer);
   }
   const changes = [
     ...copyTree(templateAiDir, aiDir, dry, [INCOMING]), // additive
@@ -166,19 +199,12 @@ function run(opts) {
   ];
 
   // Resync existing convention blocks to the latest agent-instructions.md.
-  let status = 'ok';
-  const updated = new Set(); // real paths: a dry run must not count a symlinked file twice
-  for (const f of [...localConfigFiles(cwd), ...(isGlobal ? globalConfigFiles() : [])]) {
-    const result = resyncBlock(f, block, dry);
-    if (result === 'newer') status = 'newer';
-    if (result !== 'updated') continue;
-    const real = fs.realpathSync(f);
-    if (!updated.has(real)) changes.push({ kind: 'update', path: f });
-    updated.add(real);
-  }
-  return { status, changes };
+  const updated = new Set();
+  const local = resyncConfigs(localConfigFiles(cwd), block, dry, updated);
+  const user = isGlobal ? syncGlobal(opts, updated) : { changes: [] };
+  return outcome([...changes, ...local.changes, ...user.changes], local.newer || user.newer);
 }
 
 module.exports = {
-  run, pruneStaleFolders, onlyScaffoldFiles, readableReadme, resyncBlock, managedFiles, globalConfigFiles,
+  run, syncGlobal, pruneStaleFolders, onlyScaffoldFiles, readableReadme, resyncBlock, managedFiles, globalConfigFiles,
 };

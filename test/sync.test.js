@@ -480,8 +480,8 @@ check('a run with nothing to do reports no changes', () => {
   assert.deepStrictEqual(run(d, true), { status: 'ok', changes: [] });
 });
 newerReadme(d, 'notes');
-check('a refused run returns newer and no changes', () => {
-  assert.deepStrictEqual(run(d, false), { status: 'newer', changes: [] });
+check('a refused run returns the newer version and no changes', () => {
+  assert.deepStrictEqual(run(d, false), { status: 'newer', changes: [], newer: '9.0.0' });
 });
 
 check('inject reports what it did, or would do', () => {

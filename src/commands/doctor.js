@@ -5,6 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, isCanonical } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
+const { plansOnly } = require('../lib/projects');
 const idx = require('../lib/index-section');
 const markers = require('../lib/markers');
 const { FOLDER_BEGIN, FOLDER_END, legacyText } = require('../lib/folder-readme');
@@ -75,20 +76,6 @@ function diagnose(aiDir) {
   }
 
   return problems;
-}
-
-// A layer holding nothing but plans/ — typically created by a relative
-// plansDirectory in user-level agent settings when a session starts in a
-// directory with no scaffold. Returns null, or { files } in plans/.
-function plansOnly(aiDir) {
-  let entries;
-  try { entries = fs.readdirSync(aiDir).filter((e) => e !== '.DS_Store'); } catch { return null; }
-  if (entries.length !== 1 || entries[0] !== 'plans') return null;
-  const plans = path.join(aiDir, 'plans');
-  try {
-    if (!fs.statSync(plans).isDirectory()) return null;
-    return { files: fs.readdirSync(plans).filter((e) => e !== '.DS_Store').length };
-  } catch { return null; }
 }
 
 function plansOnlyProblem(aiDir, info) {
