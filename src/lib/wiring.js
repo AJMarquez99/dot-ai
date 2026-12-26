@@ -80,6 +80,10 @@ function mergeJsonSetting(file, keyPath, value, dry) {
       catch { log(`  skip (invalid JSON): ${file}`); return; }
     }
   }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    log(`  skip (not a JSON object): ${file}`);
+    return;
+  }
   setDeep(data, keyPath, value);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');

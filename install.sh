@@ -38,6 +38,20 @@ for arg in "$@"; do
   case "$arg" in -h|--help) usage; exit 0 ;; esac
 done
 
+# What to remove at the end: the download, and the temp files of inject and merge_json
+# (which also remove them when done).
+CLEANUP=""; bf=""; tmp=""
+cleanup() {
+  [ -z "$CLEANUP" ] || rm -rf "$CLEANUP"
+  [ -z "$bf" ] || rm -f "$bf"
+  [ -z "$tmp" ] || rm -f "$tmp"
+}
+trap cleanup EXIT
+# Not every sh runs the EXIT trap when a signal ends it.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Resolve source: the source tree this script was run from, else download tarball.
 # Piped into a shell there is no such tree: $0 is then the shell's name, which says
 # nothing about where the script came from, and the current folder may be a project
@@ -50,26 +64,21 @@ fi
 if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/template/.ai" ] && [ -f "$SCRIPT_DIR/agent-instructions.md" ] \
    && grep -qF '"name": "@ajmarquez99/dot-ai"' "$SCRIPT_DIR/package.json" 2>/dev/null; then
   SRC="$SCRIPT_DIR"
-  CLEANUP=""
 else
   SRC=$(mktemp -d)
   CLEANUP="$SRC"
   log "Fetching dot-ai template…"
-  curl -fsSL "https://github.com/$REPO/archive/refs/heads/$REF.tar.gz" \
-    | tar xz -C "$SRC" --strip-components=1
+  # To a file first: in a pipe, sh would not see curl fail.
+  if ! curl -fsSL -o "$SRC/dot-ai.tar.gz" "https://github.com/$REPO/archive/refs/heads/$REF.tar.gz" \
+     || ! tar xzf "$SRC/dot-ai.tar.gz" -C "$SRC" --strip-components=1; then
+    log "Error: could not download dot-ai — nothing was changed."
+    exit 1
+  fi
 fi
-# The temp files of inject and merge_json, which also remove them when done.
-bf=""; tmp=""
-cleanup() {
-  [ -z "$CLEANUP" ] || rm -rf "$CLEANUP"
-  [ -z "$bf" ] || rm -f "$bf"
-  [ -z "$tmp" ] || rm -f "$tmp"
-}
-trap cleanup EXIT
-# Not every sh runs the EXIT trap when a signal ends it.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+if [ ! -d "$SRC/template/.ai" ] || [ ! -s "$SRC/agent-instructions.md" ]; then
+  log "Error: the dot-ai source is incomplete (template/ or agent-instructions.md) — nothing was changed."
+  exit 1
+fi
 
 # Handle --version now that SRC (and its package.json) is resolved.
 VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SRC/package.json" | head -1)
@@ -274,6 +283,10 @@ inject() {
     if cmp -s "$tmp" "$target"; then
       rm -f "$tmp" "$bf"; log "  unchanged: $target"; return 0
     fi
+    if [ ! -s "$tmp" ]; then
+      log "Error: could not update the block in $target — not modified"
+      exit 1
+    fi
     if [ "$DRY" -eq 1 ]; then
       rm -f "$tmp" "$bf"; log "  would inject convention block -> $target"; return 0
     fi
@@ -320,12 +333,19 @@ merge_json() {
     log "  would set $key=$val in: $f"
     return 0
   fi
-  mkdir -p "$(dirname -- "$f")"
+  if [ -n "$JSON_ENGINE" ]; then
+    mkdir -p "$(dirname -- "$f")"
+    [ -s "$f" ] || printf '{}\n' > "$f"
+  fi
   case "$JSON_ENGINE" in
     jq)
-      [ -s "$f" ] || printf '{}\n' > "$f"
+      # -s: the file must hold one value (none, if it is blank, counts as {}).
+      kind=$(jq -rs 'if length == 0 then "object" elif length == 1 then (.[0] | type) else "invalid" end' "$f" 2>/dev/null) \
+        || kind=invalid
       tmp=$(mktemp)
-      if jq --arg v "$val" ".$key = \$v" "$f" > "$tmp" 2>/dev/null; then
+      if [ "$kind" != object ] && [ "$kind" != invalid ]; then
+        log "  skip (not a JSON object): $f"
+      elif [ "$kind" = object ] && jq -s --arg v "$val" "(.[0] // {}) | .$key = \$v" "$f" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
         cat "$tmp" > "$f" # in place, as in inject
         log "  set $key=$val in: $f"
       else
@@ -340,6 +360,7 @@ const [f, key, val] = process.argv.slice(2);
 let d = {};
 try { const r = fs.readFileSync(f, 'utf8').trim(); if (r) d = JSON.parse(r); }
 catch { console.error('  skip (invalid JSON): ' + f); process.exit(0); }
+if (typeof d !== 'object' || d === null || Array.isArray(d)) { console.error('  skip (not a JSON object): ' + f); process.exit(0); }
 let o = d; const ks = key.split('.');
 for (let i = 0; i < ks.length - 1; i++) {
   if (typeof o[ks[i]] !== 'object' || o[ks[i]] === null) o[ks[i]] = {};
@@ -359,6 +380,8 @@ try:
     d = json.loads(s) if s else {}
 except Exception:
     sys.stderr.write('  skip (invalid JSON): %s\n' % f); sys.exit(0)
+if not isinstance(d, dict):
+    sys.stderr.write('  skip (not a JSON object): %s\n' % f); sys.exit(0)
 o = d; ks = key.split('.')
 for k in ks[:-1]:
     if not isinstance(o.get(k), dict): o[k] = {}

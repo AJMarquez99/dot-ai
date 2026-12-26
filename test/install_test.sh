@@ -906,6 +906,92 @@ clone_case() {
   pass "install.sh (from a clone)"
 }
 
+# A download that fails, or brings nothing usable, stops the run before any write.
+bad_download_case() {
+  net=$(mktemp -d); fake_curl "$net"; clone="$net/pack/dot-ai-main"
+  for how in fails empty junk no-instructions empty-instructions; do
+    case "$how" in
+      fails) printf '#!/bin/sh\nexit 22\n' > "$net/bin/curl" ;;
+      empty) fake_curl "$net"; : > "$net/dot-ai.tgz" ;;
+      junk) printf 'not a tarball\n' > "$net/dot-ai.tgz" ;;
+      no-instructions) rm "$clone/agent-instructions.md"; tar czf "$net/dot-ai.tgz" -C "$net/pack" dot-ai-main ;;
+      empty-instructions) : > "$clone/agent-instructions.md"; tar czf "$net/dot-ai.tgz" -C "$net/pack" dot-ai-main ;;
+    esac
+    work=$(mktemp -d); cd "$work"; printf 'mine\n' > CLAUDE.md
+    rc=0; out=$(PATH="$net/bin:$PATH" sh -s -- --claude < "$REPO_ROOT/install.sh" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "download ($how): exited 0"
+    printf '%s\n' "$out" | grep -qF 'nothing was changed' || fail "download ($how): no clear message: $out"
+    { [ "$(ls -A)" = CLAUDE.md ] && [ "$(cat CLAUDE.md)" = mine ]; } || fail "download ($how): wrote something"
+    cd /; rm -rf "$work"
+  done
+  # The same in a source tree on disk.
+  work=$(mktemp -d); cd "$work"
+  sh "$clone/install.sh" --claude >/dev/null 2>&1 && fail "empty agent-instructions.md in a clone: exited 0"
+  [ -z "$(ls -A)" ] || fail "empty agent-instructions.md in a clone: wrote something"
+  cd /; rm -rf "$work" "$net"
+  pass "install.sh (bad download)"
+}
+
+# If awk or jq prints nothing, the file they were to rewrite stays as it is.
+empty_result_case() {
+  work=$(mktemp -d); bin=$(mktemp -d); cd "$work"
+  printf '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n' > CLAUDE.md
+  cp CLAUDE.md before
+  # shellcheck disable=SC2016  # $a and $@ are for the script being written
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in bf=*) exit 0 ;; esac; done\nexec %s "$@"\n' "$(command -v awk)" > "$bin/awk"
+  chmod +x "$bin/awk"
+  PATH="$bin:$PATH" sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 && fail "empty awk result: exited 0"
+  cmp CLAUDE.md before || fail "empty awk result: CLAUDE.md was changed"
+  cd /; rm -rf "$work" "$bin"
+  pass "install.sh (empty result)"
+}
+
+# Makes $1, a folder for $PATH with the tools install.sh needs and, of jq, node and
+# python3, only $2. Fails if this machine doesn't have it.
+only_engine() {
+  mkdir -p "$1"
+  for t in sh basename dirname sed head tail find mkdir cp cat mktemp grep awk cmp rm wc tr readlink $2; do
+    real=/bin/$t; [ -x "$real" ] || real=/usr/bin/$t
+    case "$t" in # the program itself: a version manager's stand-in looks for it on $PATH
+      node) real=$(node -p process.execPath 2>/dev/null) || return 1 ;;
+      python3) real=$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null) || return 1 ;;
+    esac
+    [ -x "$real" ] || real=$(command -v "$t") || return 1
+    ln -s "$real" "$1/$t"
+  done
+}
+
+# install.sh merges settings the same with jq, node or python3, and as cli.js does.
+# With none of them it writes no settings.
+engines_case() {
+  bin=$(mktemp -d); want=$(mktemp -d); got=$(mktemp -d); sh=$(command -v sh)
+  settings() { # $1 = runner
+    rm -rf .claude .gemini; mkdir .claude
+    HOME="$want" $1 --claude --gemini > log 2>&1 || fail "settings ($engine): new files: exited non-zero"
+    cat .claude/settings.local.json .gemini/settings.json; grep -F 'settings' log
+    for pair in '|{"a":1,"general":{"b":2}}' 'null|5' '[]|{bad' '{}{}| '; do # Claude's|Gemini's
+      printf '%s' "${pair%%|*}" > .claude/settings.local.json; printf '%s' "${pair#*|}" > .gemini/settings.json
+      $1 --claude --gemini > log 2>&1 || fail "settings ($engine): $pair: exited non-zero"
+      cat .claude/settings.local.json .gemini/settings.json; grep -F 'settings' log
+    done
+  }
+  cd "$want"; engine=cli.js; settings "node $REPO_ROOT/bin/cli.js" > "$bin/want"
+  [ "$(grep -cF 'skip (not a JSON object): ' "$bin/want")" -eq 3 ] || fail "cli.js: valid JSON that is no object not named as such"
+  cd "$got"
+  for engine in jq node python3; do
+    if ! only_engine "$bin/$engine" "$engine"; then pass "install.sh ($engine not installed, skipped)"; continue; fi
+    settings "env PATH=$bin/$engine $sh $REPO_ROOT/install.sh" > "$bin/got"
+    diff "$bin/want" "$bin/got" || fail "install.sh: settings with $engine differ from cli.js"
+    pass "install.sh (settings with $engine)"
+  done
+  only_engine "$bin/none" ""; rm -rf .claude .gemini
+  PATH="$bin/none" "$sh" "$REPO_ROOT/install.sh" --claude > log 2>&1 || fail "no JSON engine: exited non-zero"
+  grep -qF 'need jq, node, or python3' log || fail "no JSON engine: no message"
+  [ -e .claude ] && fail "no JSON engine: wrote settings"
+  cd /; rm -rf "$bin" "$want" "$got"
+  pass "install.sh (settings without an engine)"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -990,4 +1076,7 @@ write_through_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 interrupt_case
 piped_case
 clone_case
+bad_download_case
+empty_result_case
+engines_case
 printf 'ALL PASS\n'
