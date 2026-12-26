@@ -200,7 +200,7 @@ block_ok() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '{l=$0; sub(/\
 inject() {
   target="$1"
   bf=$(mktemp)
-  printf '%s\n%s\n%s\n' "$BEGIN" "$(cat "$SRC/agent-instructions.md")" "$END" > "$bf"
+  printf '%s\n%s\n\n%s\n' "$BEGIN" "$(cat "$SRC/agent-instructions.md")" "$END" > "$bf"
   if [ -f "$target" ] && grep -qF "$BEGIN" "$target"; then
     if ! nblocks=$(block_ok "$target"); then
       rm -f "$bf"

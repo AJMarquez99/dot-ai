@@ -11,6 +11,11 @@ const PLANS_DIR = '.ai/plans';
 // Prefer $HOME so tests can redirect it; fall back to os.homedir() (Windows).
 function homeDir() { return process.env.HOME || os.homedir(); }
 
+// The managed block as written to disk; install.sh's printf in inject() must match it byte for byte.
+function buildBlock(instructionsText) {
+  return `${BEGIN}\n${instructionsText.trimEnd()}\n\n${END}`;
+}
+
 // Replace every BEGIN/END pair via the shared line-based state machine (markers.js), which install.sh mirrors in awk — never a regex against raw text, so the two runners can't diverge on where a line boundary falls.
 function inject(target, block, dry) {
   const cur = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
@@ -91,6 +96,6 @@ function writePlansSetting(want, dry) {
 }
 
 module.exports = {
-  BEGIN, END, PLANS_DIR, homeDir, inject,
+  BEGIN, END, PLANS_DIR, homeDir, buildBlock, inject,
   globalConfigFile, conventionInstalled, setDeep, mergeJsonSetting, writePlansSetting,
 };

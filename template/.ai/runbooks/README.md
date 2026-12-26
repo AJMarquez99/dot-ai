@@ -1,4 +1,6 @@
 <!-- BEGIN .ai-folder -->
+<!-- .ai-version 1.4.0 -->
+
 # runbooks/
 
 **Answers: HOW an operational task is performed (with judgment).** Procedures that include judgment
@@ -8,6 +10,7 @@ Distinct from `scripts/` (deterministic automation that runs) and the optional `
 A runbook commonly references a script for its automatable steps.
 
 **Loading:** consulted on-task via this index — not auto-loaded.
+
 <!-- END .ai-folder -->
 
 ## Index

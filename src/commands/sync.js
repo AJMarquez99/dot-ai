@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { copyTree } = require('../lib/scaffold');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
-const { BEGIN, END, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
+const { buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
 const { refreshReadme } = require('../lib/folder-readme');
 
 // True if a folder has no user content — it holds at most README.md and/or .gitignore
@@ -69,8 +69,7 @@ function run(opts) {
   pruneStaleFolders(aiDir, dry);           // reconcile (safe removals)
 
   // Resync existing convention blocks to the latest agent-instructions.md.
-  const instructions = fs.readFileSync(instructionsPath, 'utf8').trimEnd();
-  const block = `${BEGIN}\n${instructions}\n${END}`;
+  const block = buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
   const local = ['CLAUDE.md', 'GEMINI.md', 'AGENTS.md'].map((f) => path.join(cwd, f));
   for (const f of local) resyncBlock(f, block, dry);
   if (isGlobal) {

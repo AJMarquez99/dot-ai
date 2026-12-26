@@ -535,6 +535,20 @@ inject_newline_parity_case() {
   pass "inject newline parity (no trailing newline)"
 }
 
+# A fresh block opens with the version line and closes after a blank line, and the
+# two installers write the same bytes.
+version_line_parity_case() {
+  a=$(mktemp -d); b=$(mktemp -d)
+  ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 )
+  ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans >/dev/null 2>&1 )
+  cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "version line parity: install.sh vs cli.js differ"
+  sed -n 2p "$a/CLAUDE.md" | grep -qE '^<!-- \.ai-version [0-9]+\.[0-9]+\.[0-9]+ -->$' \
+    || fail "version line parity: line 2 is not the version line"
+  [ -z "$(tail -n 2 "$a/CLAUDE.md" | head -n 1)" ] || fail "version line parity: no blank line before END"
+  rm -rf "$a" "$b"
+  pass "version line parity"
+}
+
 # init inside a .ai/ layer is refused and creates no nested .ai/.ai (#15).
 inside_ai_case() {
   name="$1"; shift; runner="$1"; shift
@@ -733,6 +747,7 @@ single_block_no_warning_case "install.sh" "sh $REPO_ROOT/install.sh"
 single_block_no_warning_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 bom_marker_parity_case
 inject_newline_parity_case
+version_line_parity_case
 inside_ai_case "install.sh" "sh $REPO_ROOT/install.sh"
 inside_ai_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 inside_ai_symlink_case "install.sh" "sh $REPO_ROOT/install.sh"
