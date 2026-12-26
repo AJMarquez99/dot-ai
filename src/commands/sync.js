@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { copyTree } = require('../lib/scaffold');
-const { isCanonical, INCOMING } = require('../lib/structure');
+const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
 const { refreshReadme } = require('../lib/folder-readme');
 
@@ -39,7 +39,6 @@ function resyncBlock(file, block, dry) {
 }
 
 // A user's own _incoming/README.md is left alone; only one carrying our marker is managed.
-const INCOMING_MARKER = '<!-- dot-ai:_incoming -->';
 function isManagedIncoming(readme) {
   return fs.existsSync(readme)
     && fs.readFileSync(readme, 'utf8').split('\n').some((l) => l.trim() === INCOMING_MARKER);

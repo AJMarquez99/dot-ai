@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const fr = require('../src/lib/folder-readme');
-const { FOLDERS, UNINDEXED } = require('../src/lib/structure');
+const { FOLDERS, UNINDEXED, INCOMING_MARKER } = require('../src/lib/structure');
 
 let failures = 0;
 function check(name, fn) {
@@ -47,7 +47,7 @@ check('_incoming/README.md is one marked block with no index', () => {
   const t = read('_incoming', 'README.md');
   assert.strictEqual(t.split(fr.FOLDER_BEGIN).length - 1, 1);
   assert.strictEqual(t.split(fr.FOLDER_END).length - 1, 1);
-  assert.ok(t.includes('<!-- dot-ai:_incoming -->'));
+  assert.ok(t.includes(INCOMING_MARKER));
   assert.ok(!t.includes('## Index'));
 });
 check('_incoming/gitignore ignores everything', () => {

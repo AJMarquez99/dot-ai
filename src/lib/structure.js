@@ -24,6 +24,8 @@ const UNINDEXED = ['context', 'archive'];
 // Drop folder for user files. Scaffolded once: an existing one is never added to
 // or changed. Deliberately not in FOLDERS (it has no index and is gitignored).
 const INCOMING = '_incoming';
+// Marks dot-ai's own _incoming/README.md; a user's README without it is left alone.
+const INCOMING_MARKER = '<!-- dot-ai:_incoming -->';
 
 // Answers lines for folders that have no template README of their own, used when
 // `dot-ai index` seeds one (the generic folder-README template has placeholders).
@@ -36,4 +38,4 @@ function isCanonical(name) {
   return FOLDERS.includes(name) || OPTIONAL_FOLDERS.includes(name);
 }
 
-module.exports = { FOLDERS, OPTIONAL_FOLDERS, PROJECT_BOUND, UNINDEXED, INCOMING, FOLDER_ANSWERS, isCanonical };
+module.exports = { FOLDERS, OPTIONAL_FOLDERS, PROJECT_BOUND, UNINDEXED, INCOMING, INCOMING_MARKER, FOLDER_ANSWERS, isCanonical };

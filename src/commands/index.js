@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
-const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, FOLDER_ANSWERS } = require('../lib/structure');
+const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, FOLDER_ANSWERS } = require('../lib/structure');
 const idx = require('../lib/index-section');
 const { publicIgnored } = require('../lib/git-ignore');
 
@@ -74,6 +74,7 @@ function run(opts) {
       fail(`folder must be a single folder name inside .ai/: ${opts.folder}`);
     }
     if (UNINDEXED.includes(f)) fail(`${f}/ is not indexed (disposable or date-stamped).`);
+    if (f === INCOMING) fail(`${f}/ is not indexed (drop folder for files).`);
     const full = path.join(aiDir, f);
     if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) fail(`no such folder: ${f}/`);
     names = [f];

@@ -63,7 +63,8 @@ the directory entry, before recursing (`lstatSync`). `init` and `sync` both pass
 (`src/lib/structure.js`) as `createOnce`.
 
 Separately, `sync` refreshes the managed block of `_incoming/README.md`, but only when the file
-carries the `<!-- dot-ai:_incoming -->` marker (`isManagedIncoming` in `src/commands/sync.js`).
+carries the `<!-- dot-ai:_incoming -->` marker (`INCOMING_MARKER` in `src/lib/structure.js`, checked
+by `isManagedIncoming` in `src/commands/sync.js`).
 
 ## Block injection — the trickiest parity point
 

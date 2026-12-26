@@ -439,5 +439,20 @@ check('whole .ai/ gitignored: rows stay links (index is never shared)', () => {
   assert.ok(read(K(d, 'README.md')).includes('| [y.md](y.md) | TODO: describe |'), read(K(d, 'README.md')));
 });
 
+// _incoming/ is a drop folder: never indexed, nothing written
+d = tmp(); scaffold(d);
+const incomingDir = path.join(d, '.ai', '_incoming');
+put(path.join(incomingDir, 'data.csv'));
+const listing = () => fs.readdirSync(incomingDir).sort().map((n) => [n, read(path.join(incomingDir, n))]);
+const untouched = listing();
+for (const args of [['_incoming'], ['_incoming/'], ['_incoming', '--private']]) {
+  check(`index ${args.join(' ')} is refused (exit 2) and writes nothing`, () => {
+    const res = index(d, args);
+    assert.strictEqual(res.code, 2, res.err);
+    assert.ok(res.err.includes('index: _incoming/ is not indexed (drop folder for files).'), res.err);
+    assert.deepStrictEqual(listing(), untouched);
+  });
+}
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nINDEX OK');
 process.exit(failures ? 1 : 0);
