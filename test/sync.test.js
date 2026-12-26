@@ -570,11 +570,28 @@ if (process.platform !== 'win32' && process.getuid() !== 0) {
     }
   });
 }
-check('sync still works in an .ai/ that is itself a link', () => {
-  const dd = tmp(), out = tmp();
-  fs.symlinkSync(out, path.join(dd, '.ai'));
-  assert.strictEqual(syncAt(dd).status, 0);
-  assert.ok(exists(out, 'knowledge', 'README.md'));
+check('sync changes nothing through an .ai/ that is itself a link, and updates config files', () => {
+  const real = fs.realpathSync(tmp());
+  runSync(real);
+  fs.rmSync(path.join(real, '.ai', 'archive'), { recursive: true });
+  fs.mkdirSync(path.join(real, '.ai', 'oldfolder'));
+  fs.writeFileSync(path.join(real, '.ai', 'notes', 'README.md'), OLD_README);
+  fs.writeFileSync(path.join(real, '.ai', 'data', 'README.md'), NEWER_README); // not this project's to refuse for
+  const before = tree(real);
+  for (const [target, shown] of [[path.join(real, '.ai'), path.join(real, '.ai')], ['nowhere', 'nowhere']]) {
+    const dd = tmp();
+    fs.symlinkSync(target, path.join(dd, '.ai'));
+    fs.writeFileSync(path.join(dd, 'CLAUDE.md'), oldBlock);
+    const dry = syncAt(dd, ['--dry-run']);
+    const r = syncAt(dd);
+    for (const { status, stderr } of [dry, r]) {
+      assert.strictEqual(status, 0, stderr);
+      assert.ok(stderr.includes(`\n  skip (link): .ai -> ${shown} \u2014 run dot-ai where the real folder is\n`), stderr);
+    }
+    assert.deepStrictEqual(tree(real), before);
+    assert.ok(!exists(dd, 'nowhere'));
+    assert.ok(!fs.readFileSync(path.join(dd, 'CLAUDE.md'), 'utf8').includes('OLD'));
+  }
 });
 
 // A file-system error is one line and exit 1, never a stack trace.

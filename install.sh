@@ -10,6 +10,12 @@ END="<!-- END .ai-convention -->"
 
 log() { printf '%s\n' "$*" >&2; }
 
+# Text from the project, with control characters replaced as in log.js.
+printable() {
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037\177' '?' \
+    | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]/?/g"
+}
+
 usage() {
   cat <<'EOF'
 Usage: dot-ai [options]
@@ -122,51 +128,63 @@ for _d in "$PWD" "$(pwd -P)"; do
 done
 
 # 1) Copy template/.ai into cwd, never clobbering existing files.
-log "Installing .ai/ scaffold…"
-# _incoming/ is create-once: decide before the loop (the first copied file would
-# otherwise block the second). -L catches a dangling symlink.
-SKIP_INCOMING=0
-last_link=""
-if [ -e .ai/_incoming ] || [ -L .ai/_incoming ]; then
-  SKIP_INCOMING=1
-  log "  skip (exists): .ai/_incoming"
-fi
-( cd "$SRC/template" && find .ai -type f -print ) | while IFS= read -r rel; do
-  # npm renames any shipped `.gitignore` to `.npmignore` on install, so the
-  # template ships ignore files as `gitignore` (no dot); restore the dot here.
-  case "$rel" in
-    */gitignore) dest="./$(dirname -- "$rel")/.gitignore" ;;
-    *) dest="./$rel" ;;
-  esac
-  disp="${dest#./}"
-  case "$disp" in
-    .ai/_incoming/*) if [ "$SKIP_INCOMING" -eq 1 ]; then continue; fi ;;
-  esac
-  # A link inside .ai/ can point anywhere, also in a project somebody else made:
-  # nothing is ever written through one (cli.js: isLink in scaffold.js). A linked
-  # folder is logged once; find lists a folder's files together.
-  case "$disp" in
-    .ai/*/*)
-      folder="${disp#.ai/}"; folder=".ai/${folder%%/*}"
-      if [ -L "$folder" ]; then
-        [ "$folder" = "$last_link" ] || log "  skip (link): $folder"
-        last_link="$folder"
-        continue
-      fi ;;
-  esac
-  case "$disp" in
-    */README.md) if [ -L "$dest" ]; then log "  skip (link): $disp"; continue; fi ;;
-  esac
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    log "  skip (exists): $disp"
-  elif [ "$DRY" -eq 1 ]; then
-    log "  would add: $disp"
-  else
-    mkdir -p "$(dirname -- "$dest")"
-    cp "$SRC/template/$rel" "$dest"
-    log "  add: $disp"
+scaffold() {
+  # _incoming/ is create-once: decide before the loop (the first copied file would
+  # otherwise block the second). -L catches a dangling symlink.
+  SKIP_INCOMING=0
+  last_link=""
+  if [ -e .ai/_incoming ] || [ -L .ai/_incoming ]; then
+    SKIP_INCOMING=1
+    log "  skip (exists): .ai/_incoming"
   fi
-done
+  ( cd "$SRC/template" && find .ai -type f -print ) | while IFS= read -r rel; do
+    # npm renames any shipped `.gitignore` to `.npmignore` on install, so the
+    # template ships ignore files as `gitignore` (no dot); restore the dot here.
+    case "$rel" in
+      */gitignore) dest="./$(dirname -- "$rel")/.gitignore" ;;
+      *) dest="./$rel" ;;
+    esac
+    disp="${dest#./}"
+    case "$disp" in
+      .ai/_incoming/*) if [ "$SKIP_INCOMING" -eq 1 ]; then continue; fi ;;
+    esac
+    # A link inside .ai/ can point anywhere, also in a project somebody else made:
+    # nothing is ever written through one (cli.js: isLink in scaffold.js). A linked
+    # folder is logged once; find lists a folder's files together.
+    case "$disp" in
+      .ai/*/*)
+        folder="${disp#.ai/}"; folder=".ai/${folder%%/*}"
+        if [ -L "$folder" ]; then
+          [ "$folder" = "$last_link" ] || log "  skip (link): $folder"
+          last_link="$folder"
+          continue
+        fi ;;
+    esac
+    case "$disp" in
+      */README.md) if [ -L "$dest" ]; then log "  skip (link): $disp"; continue; fi ;;
+    esac
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      log "  skip (exists): $disp"
+    elif [ "$DRY" -eq 1 ]; then
+      log "  would add: $disp"
+    else
+      mkdir -p "$(dirname -- "$dest")"
+      cp "$SRC/template/$rel" "$dest"
+      log "  add: $disp"
+    fi
+  done
+}
+
+log "Installing .ai/ scaffold…"
+# A .ai that is a link itself belongs to wherever the folder really is: nothing is
+# changed through it (cli.js: skipLinked in scaffold.js).
+if [ -L .ai ]; then
+  # shellcheck disable=SC1007
+  real=$(CDPATH= cd -- .ai 2>/dev/null && pwd -P) || real=$(readlink .ai)
+  log "  skip (link): .ai -> $(printable "$real") — run dot-ai where the real folder is"
+else
+  scaffold
+fi
 
 # Scaffold-only: stop here, no MD or settings work.
 if [ "$NO_MD" -eq 1 ]; then

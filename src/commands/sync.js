@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { copyTree, isLink } = require('../lib/scaffold');
+const { copyTree, isLink, skipLinked } = require('../lib/scaffold');
 const { log } = require('../lib/log');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
@@ -127,13 +127,14 @@ function managedFiles(root, block, templateAiDir) {
   const highest = [...folderTemplates(templateAiDir), path.join(templateAiDir, 'templates', 'folder-README.md')]
     .map(shippedIn)
     .reduce((a, b) => (compareVersions(b, a) > 0 ? b : a), conventionVersion);
-  return [
-    ...localConfigFiles(root).map((file) => ({ ...config, file, shipped: conventionVersion })),
+  const configs = localConfigFiles(root).map((file) => ({ ...config, file, shipped: conventionVersion }));
+  const readmes = isLink(aiDir) ? [] : [ // see skipLinked
     ...folderReadmes(templateAiDir, aiDir)
       .map((r) => ({ ...readme, file: r.readme, shipped: shippedIn(r.tpl), folder: r.folder, refreshed: true })),
     ...unshippedReadmes(templateAiDir, aiDir)
       .map((file) => ({ ...readme, file, shipped: highest, folder: path.basename(path.dirname(file)), refreshed: false })),
-  ].filter((m) => fs.existsSync(m.file));
+  ];
+  return [...configs, ...readmes].filter((m) => fs.existsSync(m.file));
 }
 
 // The highest rules version among the project's managed blocks that is newer
@@ -199,7 +200,7 @@ function run(opts) {
     log(`  newer rules (${newer}) — upgrade dot-ai; nothing changed in this project`);
     return outcome(isGlobal ? syncGlobal(opts).changes : [], newer);
   }
-  const changes = [
+  const changes = skipLinked(aiDir) ? [] : [
     ...copyTree(templateAiDir, aiDir, dry, [INCOMING]), // additive
     ...refreshFolderReadmes(templateAiDir, aiDir, dry), // managed README blocks
     ...pruneStaleFolders(aiDir, dry),                   // reconcile (safe removals)

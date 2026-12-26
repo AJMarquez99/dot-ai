@@ -1,12 +1,29 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { log } = require('./log');
+const { log, printable } = require('./log');
 
 // A link inside .ai/ can point anywhere, also in a project somebody else made, so
 // nothing is ever written through one. install.sh follows the same rules.
 function isLink(p) {
   try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+
+// What `aiDir` links to if it is a link itself: the real path of a folder, else the
+// link's own text; null if it is no link. Nothing is ever changed through it: the
+// folder belongs to wherever it really is.
+function linkTarget(aiDir) {
+  if (!isLink(aiDir)) return null;
+  try { if (fs.statSync(aiDir).isDirectory()) return fs.realpathSync(aiDir); } catch { /* dangling */ }
+  return fs.readlinkSync(aiDir);
+}
+
+// True, with a line that says so, if `aiDir` is a link and so left alone.
+function skipLinked(aiDir) {
+  const target = linkTarget(aiDir);
+  if (target === null) return false;
+  log(`  skip (link): ${path.relative(process.cwd(), aiDir)} -> ${printable(target)} — run dot-ai where the real folder is`);
+  return true;
 }
 
 // Recursively copy a template tree into a destination, never clobbering existing
@@ -44,4 +61,4 @@ function copyTree(srcDir, destDir, dry, createOnce = []) {
   return changes;
 }
 
-module.exports = { copyTree, isLink };
+module.exports = { copyTree, isLink, linkTarget, skipLinked };

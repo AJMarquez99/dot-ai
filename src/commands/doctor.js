@@ -5,7 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, isCanonical } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
-const { isLink } = require('../lib/scaffold');
+const { isLink, linkTarget } = require('../lib/scaffold');
 const { plansOnly } = require('../lib/projects');
 const idx = require('../lib/index-section');
 const markers = require('../lib/markers');
@@ -286,8 +286,10 @@ function inspect(opts) {
   const strays = layers.map((ai) => ({ ai, info: plansOnly(ai) })).filter((s) => s.info);
   const location = locate(cwd, aiDir);
   const { place } = location;
+  const target = linkTarget(aiDir);
   const result = { aiDir, chain, problems: [], info: placeInfo(location, aiDir), todo: [], rules: 'none', newer: null, place };
 
+  if (target !== null) result.info.push(`.ai/ is a link to ${target} — it is only updated from there`);
   if (!strays.some((s) => s.ai === aiDir)) { // a plans-only layer has no scaffold to check
     const ignore = diagnoseIgnore(aiDir);
     const indexes = diagnoseIndexes(aiDir);
@@ -311,6 +313,7 @@ function hints({ problems, place, aiDir, rules }) {
     git: "Ignore problems above need a git fix (e.g. 'git rm --cached <path>').",
     index: "Fix those rows in the README named above; sync doesn't change index rows.",
   };
+  if (isLink(aiDir)) delete text.sync; // it would change nothing: see scaffold.skipLinked
   return Object.keys(text).filter((fix) => problems.some((p) => p.fix === fix)).map((fix) => text[fix]);
 }
 

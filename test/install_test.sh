@@ -992,6 +992,35 @@ engines_case() {
   pass "install.sh (settings without an engine)"
 }
 
+# Nothing is changed through a .ai that is a link; the project's config files are.
+linked_layer_case() {
+  a=$(mktemp -d); b=$(mktemp -d); out=$(mktemp -d); msg='— run dot-ai where the real folder is'
+  esc=$(printf 'x\033[2K\302\233y\nz')
+  mkdir -p "$out/$esc" "$out/full/_incoming"; printf 'mine\n' > "$out/full/note.md"
+  cp -R "$out/full" "$out/before"
+  for to in "$out/full" "$out/$esc" "$out/nowhere" "$out/full/note.md"; do
+    for args in --dry-run ""; do
+      for d in "$a" "$b"; do
+        cd "$d"; rm -f .ai CLAUDE.md; ln -s "$to" .ai
+        r="sh $REPO_ROOT/install.sh"; [ "$d" = "$a" ] || r="node $REPO_ROOT/bin/cli.js"
+        # shellcheck disable=SC2086
+        $r --claude --no-plans $args > "$out/log" 2>&1 || fail "linked .ai ($r): exited non-zero"
+        grep -F '.ai' "$out/log" | grep -vF 'Installing' > log
+        [ "$(readlink .ai)" = "$to" ] || fail "linked .ai ($r): link replaced"
+      done
+      diff "$a/log" "$b/log" || fail "linked .ai: messages differ"
+      [ "$(grep -cF "$msg" "$a/log")" -eq 1 ] || fail "linked .ai: not exactly one line: $(cat "$a/log")"
+      [ "$(wc -l < "$a/log")" -eq 1 ] || fail "linked .ai: other lines about .ai: $(cat "$a/log")"
+      diff -r "$out/before" "$out/full" || fail "linked .ai: wrote through the link"
+      [ -z "$(ls -A "$out/$esc")" ] || fail "linked .ai: scaffolded an empty folder"
+      [ -e "$out/nowhere" ] && fail "linked .ai: created the target of a dangling link"
+      [ -n "$args" ] || cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "linked .ai: CLAUDE.md differs"
+    done
+  done
+  cd /; rm -rf "$a" "$b" "$out"
+  pass "linked .ai"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -1079,4 +1108,5 @@ clone_case
 bad_download_case
 empty_result_case
 engines_case
+linked_layer_case
 printf 'ALL PASS\n'

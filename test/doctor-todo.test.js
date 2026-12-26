@@ -420,6 +420,22 @@ check('a tracked private file shows the git hint only', () => {
   lacks(r, 'dot-ai sync');
 });
 
+check('a linked .ai/ is read, but sync is only suggested for config files', () => {
+  const real = project(), dd = tmp();
+  makeOld(readmeOf(real, 'data'));
+  fs.rmSync(path.join(real, '.ai', 'lessons'), { recursive: true });
+  fs.symlinkSync(path.join(real, '.ai'), path.join(dd, '.ai'));
+  const r = doctorErr(dd);
+  hasLine(r, '  ✗ missing folder: lessons/');
+  hasLine(r, `  · .ai/ is a link to ${path.join(real, '.ai')} — it is only updated from there`);
+  lacks(r, 'dot-ai sync');
+  fs.copyFileSync(path.join(real, 'CLAUDE.md'), path.join(dd, 'CLAUDE.md'));
+  makeOld(path.join(dd, 'CLAUDE.md'));
+  hasLine(doctorErr(dd), "  · rules are out of date: CLAUDE.md — run 'dot-ai sync'");
+  makeNewer(readmeOf(real, 'notes')); // sync here doesn't refuse for these either
+  assert.strictEqual(inspect(dd).rules, 'old');
+});
+
 // robustness
 check('unreadable files and dangling links are skipped, never a crash', () => {
   const dd = project();

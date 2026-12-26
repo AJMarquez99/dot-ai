@@ -1,7 +1,7 @@
 // src/commands/init.js
 'use strict';
 const path = require('path');
-const { copyTree } = require('../lib/scaffold');
+const { copyTree, skipLinked } = require('../lib/scaffold');
 const { INCOMING } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
 const wire = require('./wire');
@@ -14,10 +14,11 @@ function run(opts) {
   const { cwd, templateAiDir, dry, noMd, want } = opts;
 
   console.error('Installing .ai/ scaffold…');
-  copyTree(templateAiDir, path.join(cwd, '.ai'), dry, [INCOMING]);
+  const linked = skipLinked(path.join(cwd, '.ai'));
+  if (!linked) copyTree(templateAiDir, path.join(cwd, '.ai'), dry, [INCOMING]);
 
   // Heads-up if this new .ai/ nests under an existing ancestor .ai/.
-  if (!dry) {
+  if (!dry && !linked) {
     const ownAi = path.resolve(path.join(cwd, '.ai'));
     const ancestors = cascadeChain(path.dirname(path.resolve(cwd))).filter(
       (ai) => path.resolve(ai) !== ownAi
