@@ -241,7 +241,12 @@ cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what 
 can run before adding it. `git()` stops git after 10 seconds and doesn't ask again in that project.
 That isn't the same as a project without git, since private files may be at stake: `classify()` returns
 `timedOut`, and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
-(exit `1`) and `doctor` reports a problem. On git older than 2.38 the bare-repo setting has no effect.
+(exit `1`) and `doctor` reports a problem.
+
+`check-ignore` fails as a whole if one path lies in a submodule. So `doctor` leaves out folders with a
+`.git` of their own, asks for each folder alone if the joint call fails, and reports the ones git
+can't check. `archive` asks about the file and its destination separately, each from `.ai/` and from
+its own folder (`fileStates()`), and refuses a private file if git can't tell in a repo. On git older than 2.38 the bare-repo setting has no effect.
 
 ## Path resolution and `--global`
 

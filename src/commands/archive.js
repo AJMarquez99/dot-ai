@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
 const { today } = require('../lib/dates');
-const { classify } = require('../lib/git-ignore');
+const { fileStates, NO_ANSWER } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
 
 const DATED = /^_?\d{4}-\d{2}-\d{2}_/;
@@ -53,14 +53,20 @@ function run(opts) {
   }
 
   // _incoming/ and context/ ignore their own files, so without the _* rule archiving would expose them.
-  // Without git there is nothing to expose. A git that hangs leaves it open, so stop.
+  // Without git there is nothing to expose. A git that can't tell leaves it open, so stop.
   if (isPrivate) {
-    const relDest = path.join('archive', name);
-    const c = classify(aiDir, [rel, relDest]);
-    if (c.timedOut) { log(`archive: ${c.reason}; nothing moved`); process.exit(2); }
-    if (c.git && c.ignored.has(rel) && !c.ignored.has(relDest)) {
-      log(`archive: ${show(abs)} is gitignored, but ${show(dest)} would not be. `
+    const from = fileStates(aiDir, abs), to = fileStates(aiDir, dest);
+    const has = (...states) => [...from, ...to].some((s) => states.includes(s));
+    if (has('hung')) { log(`archive: ${NO_ANSWER}; nothing moved`); process.exit(2); }
+    const committable = from.includes('open') && !from.includes('ignored'); // already
+    const inRepo = from.some((s) => s !== 'none') && !committable;
+    if (inRepo && to.includes('open')) {
+      log(`archive: ${show(abs)} ${from.includes('ignored') ? 'is gitignored' : 'may be private (git could not check it)'}, but ${show(dest)} would not be. `
         + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');
+      process.exit(2);
+    }
+    if (inRepo && to.includes('unknown') && !to.includes('ignored')) {
+      log(`archive: git could not check ${show(dest)}; nothing moved`);
       process.exit(2);
     }
   }

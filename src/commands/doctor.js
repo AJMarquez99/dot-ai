@@ -31,6 +31,9 @@ const row = problem('index');
 function readText(file) { try { return readProjectFile(file); } catch { return null; } }
 function readDir(dir) { try { return fs.readdirSync(dir); } catch { return []; } }
 
+// Does `dir` hold a .git, so that it is a repo of its own? Not opened.
+function hasOwnGit(dir) { try { fs.lstatSync(path.join(dir, '.git')); return true; } catch { return false; } }
+
 // Is `dir` a folder whose entries can't be listed or opened?
 function isLocked(dir) {
   try { if (!fs.statSync(dir).isDirectory()) return false; } catch { return false; }
@@ -315,7 +318,8 @@ function inspect(opts) {
     result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
     if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
     result.problems.push(...diagnose(aiDir, opts.templateAiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
-    if (hung) result.problems.push(hand(`${NO_ANSWER} — could not verify that private files are ignored; check the .gitignore files in this project`));
+    if (!hung) result.problems.push(...ignore.unchecked.map(hand));
+    else result.problems.push(hand(`${NO_ANSWER} — could not verify that private files are ignored; check the .gitignore files in this project`));
   }
   result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(hand));
   return result;
@@ -370,16 +374,18 @@ async function run(opts) {
 // differ whenever there is no repo, a later line in .ai/.gitignore negates the
 // rule, or a _-prefixed file was force-added before the rule existed.
 //
-// Returns { problems: string[], notes: string[] }: `notes` are states worth reporting that are not
-// faults (no repo, no git), `problems` are cases where the promise is broken.
+// Returns { problems, notes, unchecked }, each a string[]: `notes` are states worth
+// reporting that are not faults (no repo, no git), `problems` are cases where the promise
+// is broken, `unchecked` are ones where a repo is there but git can't tell.
 function diagnoseIgnore(aiDir) {
   const problems = [];
   const notes = [];
+  const unchecked = [];
 
   const inside = git(['rev-parse', '--is-inside-work-tree'], aiDir);
   if (!inside.ok) {
     notes.push(`${inside.timedOut ? NO_ANSWER : 'git not on PATH'} — could not verify the _* rule is in force`);
-    return { problems, notes };
+    return { problems, notes, unchecked };
   }
   // Only git's own "not a git repository (or any of the parent directories)" (or
   // being inside .git/, where there is no work tree) means no repo. Any other
@@ -390,36 +396,45 @@ function diagnoseIgnore(aiDir) {
     || (inside.status !== 0 && /not a git repository \(or any (of the )?parent/i.test(inside.err));
   if (noRepo) {
     notes.push('not a git repository — the _* rule is inert here (nothing can be committed either)');
-    return { problems, notes };
+    return { problems, notes, unchecked };
   }
   if (inside.status !== 0 || inside.out !== 'true') {
     const why = inside.err.split('\n')[0];
     notes.push(`could not verify the _* rule (git rev-parse failed${why ? `: ${why}` : ''})`);
-    return { problems, notes };
+    return { problems, notes, unchecked };
   }
 
   // check-ignore matches rules, not files, so the probes need not exist — and a
   // path that does not exist cannot be tracked, keeping this independent of the
   // index check below. Any folder can have a .gitignore of its own, so each is
-  // probed, shipped or not. Not a linked one (git refuses paths beyond a link), nor a
-  // private one, which the rule covers as a whole. ./ keeps git from reading a leading
+  // probed, shipped or not. Not a linked one (git refuses paths beyond a link), one
+  // that is a repo of its own (this repo's rules don't count there), nor a private one,
+  // which the rule covers as a whole. ./ keeps git from reading a leading
   // ':' as syntax.
   const folders = ['', ...readDir(aiDir)
-    .filter((f) => (f === INCOMING || !f.startsWith('_')) && fs.lstatSync(path.join(aiDir, f)).isDirectory())
+    .filter((f) => (f === INCOMING || !f.startsWith('_')) && fs.lstatSync(path.join(aiDir, f)).isDirectory()
+      && !hasOwnGit(path.join(aiDir, f)))
     .map((f) => `${f}/`).sort()];
   const probe = (folder) => `./${folder}_dot-ai-doctor-probe.md`;
-  const ci = git(['check-ignore', '-z', '--stdin'], aiDir, folders.map((f) => `${probe(f)}\0`).join(''));
-  if (ci.status === 0 || ci.status === 1) {
-    const ignored = new Set(ci.out.split('\0'));
-    const open = folders.filter((f) => !ignored.has(probe(f))).map((f) => f || '.ai/');
-    if (!open.length) notes.push('_* rule verified in force (git ignores _-prefixed paths under .ai/)');
-    else {
-      problems.push(`the _* rule is NOT in force — git does not ignore _-prefixed paths in ${open.join(', ')} `
-        + '(check for a later negating line in .ai/.gitignore or the folder\'s own, or a missing/unreadable .ai/.gitignore)');
-    }
-  } else {
-    notes.push('could not verify the _* rule (git check-ignore did not answer)');
+  const ask = (some) => {
+    const r = git(['check-ignore', '-z', '--stdin'], aiDir, some.map((f) => `${probe(f)}\0`).join(''));
+    if (r.status !== 0 && r.status !== 1) return { why: r.err.split('\n')[0] || 'git check-ignore failed' };
+    const ignored = new Set(r.out.split('\0'));
+    return { open: some.filter((f) => !ignored.has(probe(f))) };
+  };
+  const name = (f) => f || '.ai/';
+  // One path that git refuses (in a submodule that isn't checked out) fails the whole
+  // call, so then ask for each folder alone.
+  const together = ask(folders);
+  const answers = together.open ? [together] : folders.map((f) => ({ f, ...ask([f]) }));
+  const open = answers.flatMap((a) => a.open || []);
+  const failed = answers.filter((a) => !a.open);
+  if (open.length) {
+    problems.push(`the _* rule is NOT in force — git does not ignore _-prefixed paths in ${open.map(name).join(', ')} `
+      + '(check for a later negating line in .ai/.gitignore or the folder\'s own, or a missing/unreadable .ai/.gitignore)');
   }
+  if (failed.length) unchecked.push(`could not check the _* rule in ${failed.map((a) => name(a.f)).join(', ')} (${failed[0].why})`);
+  if (!open.length && !failed.length) notes.push('_* rule verified in force (git ignores _-prefixed paths under .ai/)');
 
   // A tracked _-prefixed path is ignored by nothing: gitignore does not apply to
   // files already in the index, so the rule silently fails for exactly the files
@@ -436,7 +451,7 @@ function diagnoseIgnore(aiDir) {
     }
   }
 
-  return { problems, notes };
+  return { problems, notes, unchecked };
 }
 
 module.exports = { run, inspect, globalRules, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes, incomingWaiting };

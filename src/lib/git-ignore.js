@@ -66,7 +66,8 @@ function quickIgnored(dir, names) {
 // One git call if all is well; more only to find the reason. Tracked paths are never reported (a force-added file is
 // shareable). Returns { git: false, reason } when git can't answer. With timedOut the
 // project may well use git: nothing is known about the names, so callers must not go
-// on as they do where there is no git.
+// on as they do where there is no git. With repo there is a work tree, but git answers
+// for none of `names`: one path inside a submodule is enough, so don't mix folders.
 function classify(dir, names) {
   const quick = quickIgnored(dir, names);
   if (quick) return { git: true, ignored: quick };
@@ -79,7 +80,7 @@ function classify(dir, names) {
   const r = git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
   if (r.timedOut) return { git: false, reason: NO_ANSWER, timedOut: true };
   if (r.status === 1) return { git: true, ignored: new Set() };
-  if (r.status !== 0) return { git: false, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
+  if (r.status !== 0) return { git: false, repo: true, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
   return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
 }
 
@@ -93,9 +94,22 @@ function publicIgnored(dir, names) {
   return { ignored: c.ignored, note: null };
 }
 
+// What git says about one file: 'ignored', 'open', 'none' (no repo there), 'unknown'
+// or 'hung'. Asked from `dir` and from the file's own folder, which can be in another
+// repo (a submodule, a clone), as each repo only knows its own rules.
+function fileStates(dir, file) {
+  const own = path.dirname(file);
+  return [dir, ...(own !== dir && fs.existsSync(own) ? [own] : [])].map((from) => {
+    const name = path.relative(from, file);
+    const c = classify(from, [name]);
+    if (c.git) return c.ignored.has(name) ? 'ignored' : 'open';
+    return c.timedOut ? 'hung' : c.repo ? 'unknown' : 'none';
+  });
+}
+
 // publicIgnored without the note: no names, no git call.
 function ignoredEntries(dir, names) {
   return names.length ? publicIgnored(dir, names).ignored : new Set();
 }
 
-module.exports = { limits, gaveUp, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored, ignoredEntries };
+module.exports = { limits, gaveUp, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };

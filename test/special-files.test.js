@@ -195,6 +195,87 @@ check('the _* rule is checked in every folder', () => {
   assert.strictEqual(found.length, 1);
   assert.ok(found[0].text.includes(`_-prefixed paths in ${[...odd, 'docs', 'notes', 'plans', 'skills'].join('/, ')}/ (`), found[0].text);
 });
+// Three ways another repo can sit in .ai/<name>: git answers for none of the paths in
+// a submodule, checked out or not.
+const NESTED = {
+  'a checked-out submodule': (d, at, up) => git(d, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', up, at),
+  'a submodule that is not checked out': (d, at, up) => {
+    git(d, 'update-index', '--add', '--cacheinfo', `160000,${git(up, 'rev-parse', 'HEAD').trim()},${at}`);
+    fs.mkdirSync(path.join(d, at), { recursive: true });
+  },
+  'a plain repo': (d, at) => { fs.mkdirSync(path.join(d, at), { recursive: true }); gitInit(path.join(d, at)); },
+};
+const git = (cwd, ...args) => {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return r.stdout;
+};
+const upstream = () => {
+  const up = tmp(); gitInit(up);
+  git(up, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x');
+  return up;
+};
+const cli = (cwd, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1' } });
+for (const [kind, add] of Object.entries(NESTED)) {
+  const unchecked = kind.includes('not checked out');
+  check(`${kind} in .ai/ hides no other folder from doctor`, () => {
+    const d = project(); gitInit(d);
+    add(d, '.ai/ext', upstream());
+    const r = cli(d, 'doctor');
+    assert.strictEqual(r.stderr.includes('could not check the _* rule in ext/ ('), unchecked, r.stderr);
+    assert.strictEqual(/verified in force/.test(r.stderr), !unchecked, r.stderr);
+    assert.strictEqual(/no problems found/.test(r.stderr), !unchecked, r.stderr);
+    assert.strictEqual(r.status, unchecked ? 1 : 0, r.stderr);
+    if (unchecked) assert.strictEqual(inspect(d).problems.find((p) => p.text.startsWith('could not check')).fix, 'hand');
+    fs.writeFileSync(path.join(d, '.ai', 'notes', '.gitignore'), '!_*\n');
+    const bad = cli(d, 'doctor');
+    assert.strictEqual(bad.status, 1, bad.stderr);
+    assert.ok(bad.stderr.includes('_-prefixed paths in notes/ ('), bad.stderr);
+    assert.ok(!/no problems found|in force \(git/.test(bad.stderr), bad.stderr);
+  });
+  check(`${kind} in a folder leaves index able to tell ignored files`, () => {
+    const d = project(); gitInit(d);
+    add(d, '.ai/data/ext', upstream());
+    fs.writeFileSync(path.join(d, '.ai', 'data', '.gitignore'), 'local.md\n');
+    for (const f of ['local.md', 'a.md']) fs.writeFileSync(path.join(d, '.ai', 'data', f), 'x');
+    const r = cli(d, 'index', 'data');
+    const text = fs.readFileSync(path.join(d, '.ai', 'data', 'README.md'), 'utf8');
+    assert.ok(!r.stderr.includes('unavailable') && text.includes('`local.md` (local)') && text.includes('[a.md]') && text.includes('ext/'), r.stderr + text);
+  });
+  check(`archive doesn't expose a private file from ${kind}`, () => {
+    const d = project(); gitInit(d);
+    add(d, '.ai/ext', upstream());
+    fs.writeFileSync(path.join(d, '.ai', 'ext', '_x.md'), 'x');
+    if (!unchecked) fs.writeFileSync(path.join(d, '.ai', 'ext', '.gitignore'), '_*\n');
+    const rules = path.join(d, '.ai', '.gitignore'), shipped = fs.readFileSync(rules);
+    fs.writeFileSync(rules, '');
+    const r = cli(d, 'archive', '.ai/ext/_x.md');
+    assert.strictEqual(r.status, 2, r.stderr);
+    assert.ok(fs.existsSync(path.join(d, '.ai', 'ext', '_x.md')));
+    fs.writeFileSync(rules, shipped);
+    assert.strictEqual(cli(d, 'archive', '.ai/ext/_x.md').status, 0);
+  });
+}
+if (POSIX && process.getuid() !== 0) check('doctor copes with a folder that cannot be opened', () => {
+  const d = project(); gitInit(d);
+  const locked = path.join(d, '.ai', 'locked');
+  fs.mkdirSync(locked); fs.chmodSync(locked, 0);
+  try { assert.strictEqual(typeof cli(d, 'doctor').status, 'number'); assert.doesNotThrow(() => inspect(d)); } finally { fs.chmodSync(locked, 0o700); }
+});
+check('archive: a repo in _incoming/ that ignores nothing is still private to the project', () => {
+  const d = project(); gitInit(d);
+  NESTED['a plain repo'](d, '.ai/_incoming/clone');
+  fs.writeFileSync(path.join(d, '.ai', '_incoming', 'clone', 'a.md'), 'x');
+  fs.writeFileSync(path.join(d, '.ai', '.gitignore'), '');
+  assert.strictEqual(cli(d, 'archive', '.ai/_incoming/clone/a.md').status, 2);
+});
+check('archive: a repo in .ai/ of a project without git changes nothing', () => {
+  const d = project();
+  NESTED['a plain repo'](d, '.ai/ext');
+  fs.writeFileSync(path.join(d, '.ai', 'ext', '.gitignore'), '_*\n');
+  fs.writeFileSync(path.join(d, '.ai', 'ext', '_x.md'), 'x');
+  assert.strictEqual(cli(d, 'archive', '.ai/ext/_x.md').status, 0);
+});
 check('linked and missing folders are left out of that check', () => {
   const d = project(); gitInit(d);
   fs.rmSync(path.join(d, '.ai', 'plans'), { recursive: true });

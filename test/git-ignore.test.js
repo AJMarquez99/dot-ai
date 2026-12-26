@@ -61,7 +61,7 @@ function reference(dir, names) {
   if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
   const r = gi.git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
   if (r.status === 1) return { git: true, ignored: new Set() };
-  if (r.status !== 0) return { git: false, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
+  if (r.status !== 0) return { git: false, repo: true, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
   return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
 }
 function withEnv(env, fn) {
