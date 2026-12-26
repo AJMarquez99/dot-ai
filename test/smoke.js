@@ -12,6 +12,7 @@ const path = require('path');
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 const PKG = require('../package.json');
 let failures = 0;
+process.env.DOT_AI_NO_UPDATE_CHECK = '1'; // no test may use the network
 
 function check(name, cond) {
   if (cond) { console.log(`ok: ${name}`); }

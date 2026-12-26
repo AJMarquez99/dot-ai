@@ -231,7 +231,7 @@ async function runPrune(args) {
 
 async function runDoctor(args) {
   for (const a of args) { console.error(`Unknown option: ${a}`); process.exit(2); }
-  doctorCmd.run({ cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS });
+  await doctorCmd.run({ cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS });
 }
 
 async function runContext(args) {

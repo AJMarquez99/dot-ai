@@ -308,7 +308,7 @@ function hints({ problems, place, aiDir, rules }) {
 }
 
 // opts: { cwd, templateAiDir, instructionsPath }
-function run(opts) {
+async function run(opts) {
   const result = inspect(opts);
   if (!result) { console.error('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
   const { aiDir, chain, problems, info, place } = result;
@@ -326,12 +326,16 @@ function run(opts) {
   for (const line of [...info, ...todo]) console.error(`  · ${line}`);
   if (problems.length === 0) {
     console.error(todo.length ? `  ✓ structure is fine — ${todo.length} thing(s) to tidy up` : '  ✓ no problems found');
-    process.exit(0);
+  } else {
+    for (const p of problems) console.error(`  ✗ ${p.text}`);
+    console.error(`\n${problems.length} problem(s) found.`);
+    for (const h of hints(result)) console.error(`  ${h}`);
   }
-  for (const p of problems) console.error(`  ✗ ${p.text}`);
-  console.error(`\n${problems.length} problem(s) found.`);
-  for (const h of hints(result)) console.error(`  ${h}`);
-  process.exit(1);
+  // Asked for after the local checks: they block, so a timer started before them
+  // could expire before the reply is read. Last line; never changes the exit code.
+  const notice = await require('../lib/update-check').releaseNotice();
+  if (notice) console.error(notice);
+  process.exit(problems.length ? 1 : 0);
 }
 
 // Verify the _* local-prefix rule is actually IN FORCE, rather than merely
