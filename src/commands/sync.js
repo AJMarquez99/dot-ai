@@ -15,6 +15,12 @@ function onlyScaffoldFiles(dir) {
   return entries.every((e) => e === 'README.md' || e === '.gitignore');
 }
 
+// False if a folder has a README that can't be read: its content can't be judged.
+function readableReadme(dir) {
+  if (!fs.readdirSync(dir).includes('README.md')) return true;
+  try { fs.readFileSync(path.join(dir, 'README.md')); return true; } catch { return false; }
+}
+
 // Remove non-manifest, non-_ folders that the template no longer defines and that
 // contain no user content. Never touches canonical or _-prefixed folders.
 // Returns a 'remove' change per folder removed (dry: that would be).
@@ -24,9 +30,12 @@ function pruneStaleFolders(aiDir, dry) {
   for (const name of fs.readdirSync(aiDir)) {
     const full = path.join(aiDir, name);
     if (name.startsWith('_')) continue;          // user-owned; before stat (may be a dangling link)
-    if (!fs.statSync(full).isDirectory()) continue;
+    let st;
+    try { st = fs.statSync(full); } catch { continue; } // dangling link, unreadable
+    if (!st.isDirectory()) continue;
     if (isCanonical(name)) continue;             // template-defined
     if (!onlyScaffoldFiles(full)) continue;      // has user content
+    if (!readableReadme(full)) continue;
     changes.push({ kind: 'remove', path: full });
     if (dry) { console.error(`  would remove stale folder: ${name}`); continue; }
     fs.rmSync(full, { recursive: true, force: true });
@@ -97,6 +106,8 @@ function unshippedReadmes(templateAiDir, aiDir) {
 // since users make their own from templates/folder-README.md.
 function newerProjectRules(configFiles, block, templateAiDir, aiDir) {
   const readFolder = (file) => blockVersion(fs.readFileSync(file, 'utf8'), FOLDER_BEGIN, FOLDER_END);
+  // Unreadable in a folder we don't ship: no version known (and it isn't pruned).
+  const readUnshipped = (file) => { try { return readFolder(file); } catch { return null; } };
   const conventionVersion = blockVersion(block, BEGIN, END);
   const shippedTexts = [...folderTemplates(templateAiDir), path.join(templateAiDir, 'templates', 'folder-README.md')];
   const highest = shippedTexts.map(readFolder)
@@ -107,7 +118,7 @@ function newerProjectRules(configFiles, block, templateAiDir, aiDir) {
       .map((f) => [blockVersion(fs.readFileSync(f, 'utf8'), BEGIN, END), conventionVersion]),
     ...folderReadmes(templateAiDir, aiDir).filter((r) => fs.existsSync(r.readme))
       .map((r) => [readFolder(r.readme), readFolder(r.tpl)]),
-    ...unshippedReadmes(templateAiDir, aiDir).map((f) => [readFolder(f), highest]),
+    ...unshippedReadmes(templateAiDir, aiDir).map((f) => [readUnshipped(f), highest]),
   ];
   let found = null;
   for (const [version, shipped] of pairs) {

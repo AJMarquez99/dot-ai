@@ -415,6 +415,32 @@ check('wire leaves a newer block alone, says so and exits 0', () => {
   assert.strictEqual(fs.readFileSync(wired, 'utf8'), newerBlock);
 });
 
+// Root and Windows can read a mode-000 file, so there is nothing to test there.
+if (process.platform !== 'win32' && process.getuid() !== 0) {
+  for (const args of [[], ['--dry-run']]) {
+    d = pending();
+    unknownFolder(d, 'secret\n');
+    fs.chmodSync(readme(d, 'future'), 0o000);
+    const r = syncAt(d, args);
+    check(`sync ${args.join(' ')} carries on past an unreadable unknown README and keeps its folder`, () => {
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.ok(exists(d, '.ai', 'future', 'README.md'));
+      assert.ok(!r.stderr.includes('stale folder: future'), r.stderr);
+      assert.strictEqual(exists(d, '.ai', 'audits'), !args.length); // the rest still syncs
+      assert.ok(r.stderr.includes('stale folder: oldfolder'), r.stderr);
+    });
+  }
+}
+
+d = pending();
+fs.symlinkSync(path.join(d, 'nowhere'), path.join(d, '.ai', 'broken'));
+const resBroken = syncAt(d);
+check('sync skips a dangling link in .ai/', () => {
+  assert.strictEqual(resBroken.status, 0, resBroken.stderr);
+  assert.strictEqual(fs.readlinkSync(path.join(d, '.ai', 'broken')), path.join(d, 'nowhere'));
+  assert.ok(!fs.readFileSync(path.join(d, 'GEMINI.md'), 'utf8').includes('OLD'), 'the run should finish');
+});
+
 // sync.run reports what it changed (dry: what it would change).
 const syncCmd = require('../src/commands/sync');
 function quiet(fn) {
