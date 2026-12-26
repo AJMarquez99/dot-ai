@@ -211,5 +211,5 @@ function run(opts) {
 }
 
 module.exports = {
-  run, syncGlobal, pruneStaleFolders, onlyScaffoldFiles, readableReadme, resyncBlock, managedFiles, globalConfigFiles,
+  run, syncGlobal, pruneStaleFolders, onlyScaffoldFiles, readableReadme, resyncBlock, managedFiles, localConfigFiles, globalConfigFiles,
 };

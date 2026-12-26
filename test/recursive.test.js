@@ -64,10 +64,11 @@ async function run(command, cwd, opts = {}) {
   const original = console.error;
   const lines = [];
   console.error = (line) => lines.push(line);
+  process.chdir(cwd); // as in the CLI: some lines are relative to it
   try {
     const code = await recursive[command]({ cwd, ...FILES, isTTY: false, ask, ...rest });
     return { code, err: lines.join('\n'), lines, asked };
-  } finally { console.error = original; }
+  } finally { console.error = original; process.chdir(ROOT); }
 }
 const sync = (cwd, opts) => run('sync', cwd, opts);
 const doctor = (cwd, opts) => run('doctor', cwd, opts);
@@ -225,6 +226,7 @@ async function syncTests() {
     for (const l of ['would inject convention block -> app/CLAUDE.md', 'would remove stale folder: oldfolder']) assert.ok(res.err.includes(l), `${l}\n${res.err}`);
     assert.match(res.err, /would update README block: .*knowledge/);
     assert.match(res.err, /would add: .*notes/);
+    assert.doesNotMatch(res.err, /skip \(exists\)|unchanged: |Syncing/);
     assert.strictEqual(snapshot(r), before);
   });
 
@@ -276,19 +278,60 @@ async function syncTests() {
     assert.strictEqual(res.code, 1);
     const after = res.lines.slice(res.lines.lastIndexOf('  a: updated'));
     assert.ok(after.includes('  new: skipped — newer rules (9.0.0), upgrade dot-ai'), res.err);
-    if (!isRoot) assert.ok(after.some((l) => /^  locked: failed — EACCES.*'locked\/CLAUDE\.md'/.test(l)), res.err);
+    if (!isRoot) assert.ok(after.some((l) => /^  locked: failed part-way — EACCES.*'locked\/CLAUDE\.md'/.test(l)), res.err);
     assert.strictEqual(after.pop(), `Updated ${isRoot ? 3 : 2}, unchanged 0, failed ${isRoot ? 1 : 2}. ${DONE}`);
     assert.strictEqual(snapshot(path.join(d, 'new')), newer);
     for (const p of ['a', 'z']) assert.ok(!read(d, p, 'CLAUDE.md').includes('OLD'));
   });
 
-  await check('only a newer project: up to date, exit 1', async () => {
+  await check('--dry-run shows links, warnings and newer rules', async () => {
+    const d = tmp();
+    write(path.join(current(path.join(d, 'bad')), 'CLAUDE.md'), '<!-- BEGIN .ai-convention -->\nno end\n');
+    const link = path.join(current(path.join(d, 'link')), '.ai', 'notes');
+    fs.rmSync(link, { recursive: true });
+    fs.symlinkSync(tmp(), link);
+    write(path.join(current(path.join(d, 'new')), 'CLAUDE.md'), NEWER);
+    const res = await sync(d, { dry: true });
+    assert.deepStrictEqual(res.lines, [
+      '3 project(s) found, 0 skipped',
+      '  bad: unchanged',
+      '    warning: bad/CLAUDE.md has an incomplete or malformed convention block — not modified',
+      '  link: unchanged',
+      '    skip (link): link/.ai/notes',
+      '  new: skipped — newer rules (9.0.0), upgrade dot-ai',
+      '    newer rules (9.0.0) — upgrade dot-ai; nothing changed',
+      'Nothing else to update.',
+    ]);
+  });
+
+  if (!isRoot) await check('a failure says whether something was already written, without the install path', async () => {
+    const d = tmp();
+    const part = old(path.join(d, 'part')); // READMEs are written first, then CLAUDE.md fails
+    fs.chmodSync(path.join(part, 'CLAUDE.md'), 0o444);
+    const none = current(path.join(d, 'none'));
+    fs.rmSync(path.join(none, '.ai', 'notes', 'README.md'));
+    fs.chmodSync(path.join(none, '.ai', 'notes'), 0o555);
+    const folder = current(path.join(d, 'folder')); // only an empty folder gets made
+    fs.rmSync(path.join(folder, '.ai', 'archive'), { recursive: true });
+    fs.rmSync(path.join(folder, '.ai', 'notes', 'README.md'));
+    fs.chmodSync(path.join(folder, '.ai', 'notes'), 0o555);
+    const res = await sync(d, { yes: true });
+    for (const p of [none, folder]) fs.chmodSync(path.join(p, '.ai', 'notes'), 0o755);
+    const last = (name) => res.lines.filter((l) => l.startsWith(`  ${name}: `)).pop();
+    assert.match(last('part'), /^  part: failed part-way — EACCES/);
+    assert.match(last('folder'), /^  folder: failed part-way — EACCES/);
+    assert.match(last('none'), /^  none: failed — EACCES/);
+    assert.ok(last('none').includes("'template/.ai/notes/README.md' -> 'none/.ai/notes/README.md'"), last('none'));
+    assert.ok(!res.err.includes(ROOT), res.err);
+  });
+
+  await check('only a newer project: nothing else to update, exit 1', async () => {
     const d = tmp();
     write(path.join(current(path.join(d, 'new')), 'CLAUDE.md'), NEWER);
     const res = await sync(d, { isTTY: true, answer: 'y' });
     assert.strictEqual(res.code, 1);
     assert.deepStrictEqual(res.asked, []);
-    assert.strictEqual(res.lines.pop(), 'Everything is up to date.');
+    assert.strictEqual(res.lines.pop(), 'Nothing else to update.');
   });
 
   await check('each project is checked again after the question', async () => {

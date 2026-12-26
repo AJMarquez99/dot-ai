@@ -13,8 +13,11 @@ const { findProjects, layerState } = require('../lib/projects');
 const say = (line) => log(line.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?'));
 
 const nameOf = (cwd, dir) => path.relative(cwd, dir) || '.';
-// Absolute paths below cwd, made relative.
-const shorten = (cwd, text) => (cwd === path.parse(cwd).root ? text : text.split(cwd + path.sep).join(''));
+// Text with the paths below cwd made relative, and dot-ai's own template named as such.
+function shorten({ cwd, templateAiDir }, text) {
+  const out = text.split(templateAiDir).join(path.join('template', '.ai'));
+  return cwd === path.parse(cwd).root ? out : out.split(cwd + path.sep).join('');
+}
 
 function saySkipped(cwd, skipped) {
   if (!skipped.length) return;
@@ -67,22 +70,45 @@ function describe({ changes, dir }) {
   ].filter(Boolean).join(', ');
 }
 
-// Sync one target ({ name, run }), never throwing: the target with
-// { changes, lines, newer, error } added.
+// The state of everything sync can write in a project (or of `files`), to tell
+// whether a run that failed had written something. Two levels of .ai/ are enough.
+function stateOf(files, aiDir) {
+  const seen = [];
+  const visit = (p, depth) => {
+    let st;
+    try { st = fs.statSync(p, { bigint: true }); } catch { seen.push(`${p} -`); return; }
+    seen.push(`${p} ${st.ino} ${st.size} ${st.mtimeNs}`);
+    if (!depth || !st.isDirectory()) return;
+    let names = [];
+    try { names = fs.readdirSync(p); } catch { /* unreadable */ }
+    for (const name of names) visit(path.join(p, name), depth - 1);
+  };
+  for (const f of files) visit(f, 0);
+  if (aiDir) visit(aiDir, 2);
+  return seen.join('\n');
+}
+
+// Sync one target ({ name, run, state }), never throwing: the target with
+// { changes, lines, newer, error, partial } added.
 function attempt(target, dry) {
+  const before = dry ? null : target.state();
   try {
     const { result, lines } = quietly(() => target.run(dry));
-    return { ...target, changes: result.changes, lines, newer: result.newer, error: null };
+    return { ...target, changes: result.changes, lines, newer: result.newer, error: null, partial: false };
   } catch (e) {
-    return { ...target, changes: [], lines: [], newer: null, error: e.message };
+    const partial = !dry && target.state() !== before;
+    return { ...target, changes: [], lines: [], newer: null, error: e.message, partial };
   }
 }
+
+// The lines of a run that --dry-run shows: changes, and what was left alone for a reason.
+const DRY_LINES = /^  (would |warning: |skip \(link\): |skip: .* has newer rules |newer rules )/;
 
 const failed = (o) => Boolean(o.error || o.newer);
 
 // What to say about an outcome; `changed` describes its changes.
 function outcomeText(o, changed) {
-  if (o.error) return `failed — ${o.error}`;
+  if (o.error) return `failed${o.partial ? ' part-way' : ''} — ${o.error}`;
   const newer = o.newer && `skipped — newer rules (${o.newer}), upgrade dot-ai`;
   return [o.changes.length && changed, newer].filter(Boolean).join('; ') || 'unchanged';
 }
@@ -105,11 +131,12 @@ async function sync(opts) {
   const { cwd, templateAiDir, instructionsPath, dry, yes, global: isGlobal, isTTY } = opts;
   const found = findOrSay('sync', cwd);
   if (!found) return 2;
-  const sayOutcome = (o, changed) => say(`  ${o.name}: ${shorten(cwd, outcomeText(o, changed))}`);
+  const sayOutcome = (o, changed) => say(`  ${o.name}: ${shorten(opts, outcomeText(o, changed))}`);
 
   const targets = found.projects.map((dir) => ({
     name: nameOf(cwd, dir),
     dir,
+    state: () => stateOf(syncCmd.localConfigFiles(dir), path.join(dir, '.ai')),
     run: (dryRun) => {
       // It may have gone since it was found, and sync would scaffold it again.
       if (layerState(dir) !== 'project') throw new Error('its .ai/ is gone or was replaced');
@@ -118,21 +145,24 @@ async function sync(opts) {
   }));
   // Last, so that it runs once, after the projects.
   if (isGlobal) {
-    targets.push({ name: 'global config', isGlobal, run: (dryRun) => syncCmd.syncGlobal({ instructionsPath, dry: dryRun }) });
+    targets.push({
+      name: 'global config', isGlobal, state: () => stateOf(syncCmd.globalConfigFiles()),
+      run: (dryRun) => syncCmd.syncGlobal({ instructionsPath, dry: dryRun }),
+    });
   }
 
   say(`${found.projects.length} project(s) found, ${found.skipped.length} skipped`);
   const preview = dropRepeats(targets.map((t) => attempt(t, true)));
   for (const o of preview) {
     sayOutcome(o, describe(o));
-    const shown = o.lines.filter((l) => l.startsWith(dry ? '  ' : '  warning:'));
-    for (const l of shown) say(`  ${shorten(cwd, l)}`);
+    const shown = o.lines.filter((l) => (dry ? DRY_LINES : /^  warning: /).test(l));
+    for (const l of shown) say(`  ${shorten(opts, l)}`);
   }
   saySkipped(cwd, found.skipped);
 
   const previewCode = preview.some(failed) ? 1 : 0;
   const pending = preview.filter((o) => o.changes.length);
-  if (!pending.length) { say('Everything is up to date.'); return previewCode; }
+  if (!pending.length) { say(previewCode ? 'Nothing else to update.' : 'Everything is up to date.'); return previewCode; }
   if (dry) { say('Dry run: nothing was changed.'); return previewCode; }
   if (!yes) {
     if (!isTTY) { say('Preview only — re-run with --yes to update.'); return previewCode; }
@@ -171,7 +201,7 @@ async function doctor(opts) {
       if (!r) throw new Error('its .ai/ is gone');
     } catch (e) {
       withProblems++;
-      say(`  ${name}: failed — ${shorten(cwd, e.message)}`);
+      say(`  ${name}: failed — ${shorten(opts, e.message)}`);
       continue;
     }
     if (r.problems.length) withProblems++;
