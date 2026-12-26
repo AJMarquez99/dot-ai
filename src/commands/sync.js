@@ -6,7 +6,7 @@ const { copyTree } = require('../lib/scaffold');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
 const { FOLDER_BEGIN, FOLDER_END, refreshReadme } = require('../lib/folder-readme');
-const { newerThan, compareVersions } = require('../lib/version-line');
+const { blockVersion, compareVersions } = require('../lib/version-line');
 
 // True if a folder has no user content — it holds at most README.md and/or .gitignore
 // (an empty folder also qualifies). Such folders are safe to prune.
@@ -50,16 +50,22 @@ function isManagedIncoming(readme) {
   return text.split('\n').some((l) => l.trim() === INCOMING_MARKER);
 }
 
+// The README.md templates of the shipped folders.
+function folderTemplates(templateAiDir) {
+  return fs.readdirSync(templateAiDir, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => path.join(templateAiDir, e.name, 'README.md'))
+    .filter((tpl) => fs.existsSync(tpl));
+}
+
 // The shipped folder READMEs that sync manages, each with the project file it applies to.
 function folderReadmes(templateAiDir, aiDir) {
   const out = [];
-  for (const entry of fs.readdirSync(templateAiDir, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const tpl = path.join(templateAiDir, entry.name, 'README.md');
-    if (!fs.existsSync(tpl)) continue;
-    const readme = path.join(aiDir, entry.name, 'README.md');
-    if (entry.name === INCOMING && !isManagedIncoming(readme)) continue;
-    out.push({ folder: entry.name, tpl, readme });
+  for (const tpl of folderTemplates(templateAiDir)) {
+    const folder = path.basename(path.dirname(tpl));
+    const readme = path.join(aiDir, folder, 'README.md');
+    if (folder === INCOMING && !isManagedIncoming(readme)) continue;
+    out.push({ folder, tpl, readme });
   }
   return out;
 }
@@ -75,18 +81,37 @@ function refreshFolderReadmes(templateAiDir, aiDir, dry) {
   return changes;
 }
 
+// READMEs of the project's folders that this version doesn't ship: a newer dot-ai
+// may have added them, and pruning would remove a README-only one.
+function unshippedReadmes(templateAiDir, aiDir) {
+  if (!fs.existsSync(aiDir)) return [];
+  return fs.readdirSync(aiDir)
+    .filter((name) => !name.startsWith('_') && !fs.existsSync(path.join(templateAiDir, name)))
+    .map((name) => path.join(aiDir, name, 'README.md'))
+    .filter((readme) => { try { return fs.statSync(readme).isFile(); } catch { return false; } });
+}
+
 // The highest rules version among the project's managed blocks that is newer
-// than the one shipped for that file, or null.
+// than what is shipped, or null. A shipped file is compared with its own version.
+// An unshipped folder is compared with the highest version in any shipped text,
+// since users make their own from templates/folder-README.md.
 function newerProjectRules(configFiles, block, templateAiDir, aiDir) {
-  const targets = [
-    ...configFiles.filter(conventionInstalled).map((f) => [f, block, BEGIN, END]),
+  const readFolder = (file) => blockVersion(fs.readFileSync(file, 'utf8'), FOLDER_BEGIN, FOLDER_END);
+  const conventionVersion = blockVersion(block, BEGIN, END);
+  const shippedTexts = [...folderTemplates(templateAiDir), path.join(templateAiDir, 'templates', 'folder-README.md')];
+  const highest = shippedTexts.map(readFolder)
+    .reduce((a, b) => (compareVersions(b, a) > 0 ? b : a), conventionVersion);
+  // [version found, version shipped]
+  const pairs = [
+    ...configFiles.filter(conventionInstalled)
+      .map((f) => [blockVersion(fs.readFileSync(f, 'utf8'), BEGIN, END), conventionVersion]),
     ...folderReadmes(templateAiDir, aiDir).filter((r) => fs.existsSync(r.readme))
-      .map((r) => [r.readme, fs.readFileSync(r.tpl, 'utf8'), FOLDER_BEGIN, FOLDER_END]),
+      .map((r) => [readFolder(r.readme), readFolder(r.tpl)]),
+    ...unshippedReadmes(templateAiDir, aiDir).map((f) => [readFolder(f), highest]),
   ];
   let found = null;
-  for (const [file, shipped, begin, end] of targets) {
-    const v = newerThan(fs.readFileSync(file, 'utf8'), shipped, begin, end);
-    if (compareVersions(v, found) > 0) found = v;
+  for (const [version, shipped] of pairs) {
+    if (compareVersions(version, shipped) > 0 && compareVersions(version, found) > 0) found = version;
   }
   return found;
 }
@@ -114,10 +139,10 @@ function run(opts) {
   ];
 
   // Resync existing convention blocks to the latest agent-instructions.md.
-  const global = isGlobal ? ['claude', 'gemini', 'codex'].map(globalConfigFile) : [];
+  const globalFiles = isGlobal ? ['claude', 'gemini', 'codex'].map(globalConfigFile) : [];
   let status = 'ok';
   const updated = new Set(); // real paths: a dry run must not count a symlinked file twice
-  for (const f of [...local, ...global]) {
+  for (const f of [...local, ...globalFiles]) {
     const result = resyncBlock(f, block, dry);
     if (result === 'newer') status = 'newer';
     if (result !== 'updated') continue;

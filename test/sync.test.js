@@ -374,6 +374,47 @@ check('sync --global with only a newer home file syncs the project, skips that f
   assert.ok(exists(d, '.ai', 'audits') && !exists(d, '.ai', 'oldfolder'));
 });
 
+// Folders this version doesn't ship: a newer dot-ai may have added them.
+const unknownFolder = (dir, text) => seed(dir, 'future', text);
+for (const args of [[], ['--dry-run']]) {
+  d = pending();
+  unknownFolder(d, '<!-- BEGIN .ai-folder -->\n<!-- .ai-version 9.0.0 -->\n# future/\n<!-- END .ai-folder -->\n');
+  const was = tree(d);
+  const r = syncAt(d, args);
+  check(`sync ${args.join(' ')} keeps a README-only unknown folder with newer rules and exits 1`, () => {
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed\n'), r.stderr);
+    assert.deepStrictEqual(tree(d), was);
+    assert.ok(exists(d, '.ai', 'future', 'README.md'));
+  });
+}
+
+d = pending();
+const mineReadme = fs.readFileSync(path.join(TPL_DIR, 'templates', 'folder-README.md'), 'utf8');
+unknownFolder(d, mineReadme);
+fs.writeFileSync(path.join(d, '.ai', 'future', 'note.md'), 'mine\n');
+fs.mkdirSync(path.join(d, '.ai', 'bare'));
+fs.writeFileSync(path.join(d, '.ai', 'bare', 'note.md'), 'no README\n');
+fs.writeFileSync(path.join(d, '.ai', 'loose.md'), 'a file\n');
+const resOwn = syncAt(d);
+check('a user folder made from templates/folder-README.md does not block sync', () => {
+  assert.ok(/\.ai-version /.test(mineReadme), 'the template README carries a version');
+  assert.strictEqual(resOwn.status, 0, resOwn.stderr);
+  assert.ok(exists(d, '.ai', 'audits') && !exists(d, '.ai', 'oldfolder'));
+  assert.strictEqual(fs.readFileSync(readme(d, 'future'), 'utf8'), mineReadme);
+  assert.strictEqual(fs.readFileSync(path.join(d, '.ai', 'future', 'note.md'), 'utf8'), 'mine\n');
+});
+
+d = tmp();
+const wired = path.join(d, 'CLAUDE.md');
+fs.writeFileSync(wired, newerBlock);
+const resWire = spawnSync(process.execPath, [CLI, 'wire', '--claude', '--no-plans'], { cwd: d, encoding: 'utf8' });
+check('wire leaves a newer block alone, says so and exits 0', () => {
+  assert.strictEqual(resWire.status, 0, resWire.stderr);
+  assert.ok(resWire.stderr.includes('  skip: CLAUDE.md has newer rules (9.0.0) \u2014 upgrade dot-ai\n'), resWire.stderr);
+  assert.strictEqual(fs.readFileSync(wired, 'utf8'), newerBlock);
+});
+
 // sync.run reports what it changed (dry: what it would change).
 const syncCmd = require('../src/commands/sync');
 function quiet(fn) {

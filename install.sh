@@ -198,7 +198,7 @@ block_ok() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '{l=$0; sub(/\
 # exact `<!-- .ai-version x.y.z -->` line inside each file's blocks, compared as
 # numbers. Only for files block_ok accepts. Mirrors version-line.js.
 newer_rules() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '
-  function gt(x, y,   p, q, i) { split(x,p,"."); split(y,q,"."); for (i=1;i<=3;i++) if (p[i]+0 != q[i]+0) return p[i]+0 > q[i]+0; return 0 }
+  function gt(x, y,   p, q, i) { split(x,p,"."); split(y,q,"."); for (i=1;i<=3;i++) if (p[i]+0 != q[i]+0) return (p[i]+0 > q[i]+0); return 0 }
   FNR==1 {f++; inb=0}
   {l=$0; sub(/\r$/,"",l); if (FNR==1 && index(l,bom)==1) l=substr(l,4); gsub(/^[ \t]+|[ \t]+$/,"",l)}
   l==b {inb=1; next}
