@@ -53,10 +53,11 @@ function run(opts) {
   }
 
   // _incoming/ and context/ ignore their own files, so without the _* rule archiving would expose them.
-  // When git can't answer, carry on.
+  // Without git there is nothing to expose. A git that hangs leaves it open, so stop.
   if (isPrivate) {
     const relDest = path.join('archive', name);
     const c = classify(aiDir, [rel, relDest]);
+    if (c.timedOut) { log(`archive: ${c.reason}; nothing moved`); process.exit(2); }
     if (c.git && c.ignored.has(rel) && !c.ignored.has(relDest)) {
       log(`archive: ${show(abs)} is gitignored, but ${show(dest)} would not be. `
         + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');

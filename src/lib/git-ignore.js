@@ -25,13 +25,15 @@ const SAFE_ENV = {
 const limits = { ms: 10000 };
 const hung = new Set(); // projects in which it took longer: git isn't asked there again
 const projectOf = (dir) => dir.split(`${path.sep}.ai`)[0];
+const gaveUp = (dir) => hung.has(projectOf(dir));
+const NO_ANSWER = 'git did not answer';
 
 // Run git, tolerating its absence. status null means git could not be executed,
 // or (timedOut) was stopped after `timeout` ms. Every git call must go through
 // here, for the settings above.
 function git(args, cwd, input, timeout = limits.ms) {
   const none = { ok: false, status: null, out: '', err: '' };
-  if (hung.has(projectOf(cwd))) return { ...none, timedOut: true };
+  if (gaveUp(cwd)) return { ...none, timedOut: true };
   // C locale: git translates its messages, and doctor matches one.
   const r = spawnSync('git', [...SAFE_ARGS, ...args], {
     cwd, encoding: 'utf8', input, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
@@ -61,16 +63,20 @@ function quickIgnored(dir, names) {
 
 // Which of `names` (relative to `dir`; dirs may end in '/') does git ignore?
 // One git call if all is well; more only to find the reason. Tracked paths are never reported (a force-added file is
-// shareable). Returns { git: false, reason } when git can't answer.
+// shareable). Returns { git: false, reason } when git can't answer. With timedOut the
+// project may well use git: nothing is known about the names, so callers must not go
+// on as they do where there is no git.
 function classify(dir, names) {
   const quick = quickIgnored(dir, names);
   if (quick) return { git: true, ignored: quick };
   const inside = git(['rev-parse', '--is-inside-work-tree'], dir);
-  if (!inside.ok) return { git: false, reason: inside.timedOut ? 'git took too long' : 'git could not be run' };
+  if (inside.timedOut) return { git: false, reason: NO_ANSWER, timedOut: true };
+  if (!inside.ok) return { git: false, reason: 'git could not be run' };
   if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
   if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
   if (names.length === 0) return { git: true, ignored: new Set() };
   const r = git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
+  if (r.timedOut) return { git: false, reason: NO_ANSWER, timedOut: true };
   if (r.status === 1) return { git: true, ignored: new Set() };
   if (r.status !== 0) return { git: false, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
   return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
@@ -81,7 +87,7 @@ function classify(dir, names) {
 // index is never shared, so nothing needs a name-only row.
 function publicIgnored(dir, names) {
   const c = classify(dir, [...names, 'README.md']);
-  if (!c.git) return { ignored: new Set(), note: c.reason };
+  if (!c.git) return { ignored: new Set(), note: c.reason, ...(c.timedOut && { timedOut: true }) };
   if (c.ignored.has('README.md')) return { ignored: new Set(), note: null };
   return { ignored: c.ignored, note: null };
 }
@@ -91,4 +97,4 @@ function ignoredEntries(dir, names) {
   return names.length ? publicIgnored(dir, names).ignored : new Set();
 }
 
-module.exports = { limits, SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored, ignoredEntries };
+module.exports = { limits, gaveUp, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored, ignoredEntries };

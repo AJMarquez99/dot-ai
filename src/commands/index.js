@@ -55,10 +55,12 @@ function indexFolder(aiDir, name, templateAiDir, opts, state) {
   if (!usingOwn) seed = seedFolderReadme(seed, name);
   const pubGit = publicIgnored(dir, pub);
   if (pubGit.note && !state.gitNoted) {
-    log(`  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
+    log(pubGit.timedOut ? `  ${pubGit.note} — each README.md is left as it is, since private files could end up in it`
+      : `  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
     state.gitNoted = true;
   }
-  updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
+  if (pubGit.timedOut) process.exitCode = 1;
+  else updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
   const privFile = path.join(dir, '_README.md');
   if (opts.private || fs.existsSync(privFile)) {
     updateIndexFile(dir, privFile, idx.privateSeed(), priv, new Set(), false, opts.dry);

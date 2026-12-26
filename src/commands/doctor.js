@@ -16,7 +16,7 @@ const { today } = require('../lib/dates');
 const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
 const { managedFiles, globalConfigFiles, pristineFiles } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
-const { git, ignoredEntries } = require('../lib/git-ignore');
+const { git, ignoredEntries, gaveUp, NO_ANSWER } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
 const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
@@ -309,10 +309,13 @@ function inspect(opts) {
     const waiting = incomingWaiting(aiDir);
     result.rules = project.rules;
     result.newer = project.newer;
-    result.info.push(...ignore.notes);
+    // After every check that asks git: what one found doesn't count if another hung.
+    const hung = gaveUp(aiDir);
+    if (!hung) result.info.push(...ignore.notes);
     result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
     if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
     result.problems.push(...diagnose(aiDir, opts.templateAiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
+    if (hung) result.problems.push(hand(`${NO_ANSWER} — could not verify that private files are ignored; check the .gitignore files in this project`));
   }
   result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(hand));
   return result;
@@ -375,7 +378,7 @@ function diagnoseIgnore(aiDir) {
 
   const inside = git(['rev-parse', '--is-inside-work-tree'], aiDir);
   if (!inside.ok) {
-    notes.push(`${inside.timedOut ? 'git took too long' : 'git not on PATH'} — could not verify the _* rule is in force`);
+    notes.push(`${inside.timedOut ? NO_ANSWER : 'git not on PATH'} — could not verify the _* rule is in force`);
     return { problems, notes };
   }
   // Only git's own "not a git repository (or any of the parent directories)" (or
@@ -398,10 +401,13 @@ function diagnoseIgnore(aiDir) {
   // check-ignore matches rules, not files, so the probes need not exist — and a
   // path that does not exist cannot be tracked, keeping this independent of the
   // index check below. Any folder can have a .gitignore of its own, so each is
-  // probed, but not a linked one: git refuses paths beyond a link.
-  const folders = ['', ...[...FOLDERS, INCOMING].filter((f) => fs.existsSync(path.join(aiDir, f)) && !isLink(path.join(aiDir, f)))
-    .map((f) => `${f}/`)];
-  const probe = (folder) => `${folder}_dot-ai-doctor-probe.md`;
+  // probed, shipped or not. Not a linked one (git refuses paths beyond a link), nor a
+  // private one, which the rule covers as a whole. ./ keeps git from reading a leading
+  // ':' as syntax.
+  const folders = ['', ...readDir(aiDir)
+    .filter((f) => (f === INCOMING || !f.startsWith('_')) && fs.lstatSync(path.join(aiDir, f)).isDirectory())
+    .map((f) => `${f}/`).sort()];
+  const probe = (folder) => `./${folder}_dot-ai-doctor-probe.md`;
   const ci = git(['check-ignore', '-z', '--stdin'], aiDir, folders.map((f) => `${probe(f)}\0`).join(''));
   if (ci.status === 0 || ci.status === 1) {
     const ignored = new Set(ci.out.split('\0'));

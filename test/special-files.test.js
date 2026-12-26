@@ -122,23 +122,78 @@ if (process.platform !== 'win32') {
     for (const f of ['data', 'notes', 'plans']) fs.writeFileSync(path.join(d, '.ai', f, 'a.md'), 'x\n');
     withLimit(500, () => {
       const i = inspect(d);
-      assert.ok(i.info.some((l) => /could not verify the _\* rule/.test(l)), i.info.join('\n'));
+      assert.ok(!i.info.some((l) => /in force/.test(l)), i.info.join('\n'));
+      assert.deepStrictEqual(i.problems, [{ fix: 'hand',
+        text: 'git did not answer \u2014 could not verify that private files are ignored; check the .gitignore files in this project' }]);
       assert.ok(i.todo.includes("1 unlisted file(s) in notes/ — run 'dot-ai index'"), 'the rest is still checked');
       assert.deepStrictEqual(gi.publicIgnored(path.join(d, '.ai', 'data'), ['a.md']),
-        { ignored: new Set(), note: 'git took too long' });
+        { ignored: new Set(), note: 'git did not answer', timedOut: true });
     });
+  });
+  // The same through the commands, with a git that hangs and the limit shortened.
+  const hanging = (d, args, on = '') => {
+    const bin = tmp();
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *${on}*) exec sleep 20 ;; esac\nPATH="${process.env.PATH}" exec git "$@"\n`, { mode: 0o755 });
+    const code = `require(${JSON.stringify(path.join(SRC, 'src/lib/git-ignore'))}).limits.ms = 400;`
+      + `process.argv.splice(1, 0, ${JSON.stringify(CLI)}); require('module').runMain();`;
+    const r = spawnSync(process.execPath, ['-e', code, '--', ...args],
+      { cwd: d, encoding: 'utf8', timeout: 10000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    assert.ok(!r.error, 'hung');
+    return r;
+  };
+  for (const on of ['', 'check-ignore']) {
+    check(`archive refuses a private file when git${on && ` ${on}`} hangs, and moves others`, () => {
+      const d = project(); gitInit(d);
+      const files = [['_incoming', 's.csv'], ['context', 's.md'], ['plans', '_p.md']];
+      for (const p of files) fs.writeFileSync(path.join(d, '.ai', ...p), 'x');
+      for (const p of files) {
+        for (const flags of [[], ['--dry-run']]) {
+          const r = hanging(d, ['archive', ['.ai', ...p].join('/'), ...flags], on);
+          assert.strictEqual(r.status, 2, r.stderr);
+          assert.ok(r.stderr.includes('archive: git did not answer; nothing moved'), r.stderr);
+          assert.ok(fs.existsSync(path.join(d, '.ai', ...p)));
+        }
+      }
+      fs.writeFileSync(path.join(d, '.ai', 'plans', 'open.md'), 'x');
+      assert.strictEqual(hanging(d, ['archive', '.ai/plans/open.md'], on).status, 0);
+    });
+  }
+  check('index adds no public rows when git hangs', () => {
+    const d = project(); gitInit(d);
+    for (const f of ['a.md', '_b.md']) fs.writeFileSync(path.join(d, '.ai', 'data', f), 'x');
+    fs.rmSync(path.join(d, '.ai', 'notes', 'README.md'));
+    const before = fs.readFileSync(path.join(d, '.ai', 'data', 'README.md'), 'utf8');
+    const r = hanging(d, ['index', '--private']);
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.strictEqual(r.stderr.split('git did not answer').length, 2, r.stderr);
+    assert.strictEqual(fs.readFileSync(path.join(d, '.ai', 'data', 'README.md'), 'utf8'), before);
+    assert.ok(!fs.existsSync(path.join(d, '.ai', 'notes', 'README.md')));
+    assert.ok(fs.readFileSync(path.join(d, '.ai', 'data', '_README.md'), 'utf8').includes('_b.md'));
+  });
+  check('doctor never calls a project clean when git hangs, whichever call it is', () => {
+    for (const on of ['rev-parse', 'check-ignore', 'ls-files']) {
+      const d = project(); gitInit(d);
+      const r = hanging(d, ['doctor'], on);
+      assert.strictEqual(r.status, 1, r.stderr);
+      assert.ok(r.stderr.includes('\u2717 git did not answer') && !/in force|no problems|structure is fine/.test(r.stderr), r.stderr);
+    }
   });
   check('git has a limit by default', () => assert.strictEqual(gi.limits.ms, 10000));
 }
 
+const POSIX = process.platform !== 'win32';
 const NOT = 'the _* rule is NOT in force';
 check('the _* rule is checked in every folder', () => {
   const d = project(); gitInit(d);
   assert.ok(inspect(d).info.some((l) => /_\* rule verified in force/.test(l)));
-  for (const f of ['notes', 'plans']) fs.writeFileSync(path.join(d, '.ai', f, '.gitignore'), '!_*\n');
+  const odd = POSIX ? [' docs', ':x'] : [];
+  for (const f of ['notes', 'plans', 'skills', 'docs', ...odd]) {
+    fs.mkdirSync(path.join(d, '.ai', f), { recursive: true });
+    fs.writeFileSync(path.join(d, '.ai', f, '.gitignore'), '!_*\n');
+  }
   const found = inspect(d).problems.filter((p) => p.text.startsWith(NOT));
   assert.strictEqual(found.length, 1);
-  assert.ok(found[0].text.includes('_-prefixed paths in plans/, notes/ '), found[0].text);
+  assert.ok(found[0].text.includes(`_-prefixed paths in ${[...odd, 'docs', 'notes', 'plans', 'skills'].join('/, ')}/ (`), found[0].text);
 });
 check('linked and missing folders are left out of that check', () => {
   const d = project(); gitInit(d);
@@ -148,7 +203,7 @@ check('linked and missing folders are left out of that check', () => {
   assert.ok(inspect(d).info.some((l) => /_\* rule verified in force/.test(l)));
   fs.writeFileSync(path.join(d, '.ai', '.gitignore'), '#_*\n');
   const { text } = inspect(d).problems.find((p) => p.text.startsWith(NOT));
-  assert.ok(text.includes(' .ai/, knowledge/, ') && !/notes|plans|context|_incoming/.test(text), text);
+  assert.ok(text.includes(' .ai/, archive/, audits/, ') && !/notes|plans|context|_incoming/.test(text), text);
 });
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nSPECIAL FILES OK');

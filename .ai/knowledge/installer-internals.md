@@ -238,8 +238,10 @@ there. `git()` passes these on every call:
 It also forces the C locale, because `doctor` matches one of git's messages. The `git log` call in
 `src/lib/housekeeping.js` adds `log.showSignature=false`, which stops the signature program. These
 cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what else a new subcommand
-can run before adding it. `git()` stops git after 10 seconds, counts that as git not answering, and
-doesn't ask again in that project. On git older than 2.38 the bare-repo setting has no effect.
+can run before adding it. `git()` stops git after 10 seconds and doesn't ask again in that project.
+That isn't the same as a project without git, since private files may be at stake: `classify()` returns
+`timedOut`, and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
+(exit `1`) and `doctor` reports a problem. On git older than 2.38 the bare-repo setting has no effect.
 
 ## Path resolution and `--global`
 
