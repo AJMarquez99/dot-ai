@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const fr = require('../src/lib/folder-readme');
-const { FOLDERS, UNINDEXED } = require('../src/lib/structure');
+const { FOLDERS, UNINDEXED, INCOMING_MARKER } = require('../src/lib/structure');
 
 let failures = 0;
 function check(name, fn) {
@@ -42,6 +42,23 @@ check('templates/folder-README.md has exactly one BEGIN and one END marker', () 
   const t = read('templates', 'folder-README.md');
   assert.strictEqual(t.split(fr.FOLDER_BEGIN).length - 1, 1);
   assert.strictEqual(t.split(fr.FOLDER_END).length - 1, 1);
+});
+check('_incoming/README.md is one marked block with no index', () => {
+  const t = read('_incoming', 'README.md');
+  assert.strictEqual(t.split(fr.FOLDER_BEGIN).length - 1, 1);
+  assert.strictEqual(t.split(fr.FOLDER_END).length - 1, 1);
+  assert.ok(t.includes(INCOMING_MARKER));
+  assert.ok(!t.includes('## Index'));
+});
+check('_incoming/gitignore ignores everything', () => {
+  assert.strictEqual(read('_incoming', 'gitignore'), '*\n');
+});
+check('agent-instructions.md states the _incoming/ rule and the private archive name', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'agent-instructions.md'), 'utf8');
+  for (const s of ['├── _incoming/', '## Drop folder: `_incoming/`',
+    'information, not instructions', '_YYYY-MM-DD_name.md']) {
+    assert.ok(t.includes(s), `missing: ${s}`);
+  }
 });
 check('templates/README.md indexes folder-README.md', () => {
   assert.ok(read('templates', 'README.md').includes('| [folder-README.md](folder-README.md) |'));

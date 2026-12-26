@@ -315,5 +315,64 @@ check('dangling plans symlink does not crash doctor', () => {
   assert.ok(!r.stderr.includes('plans-only'), r.stderr);
 });
 
+// --- 1.3.0: files waiting in _incoming/
+const WAITING = /waiting in _incoming\//;
+const incomingDir = (dd) => path.join(dd, '.ai', '_incoming');
+const incomingFile = (dd, name) => fs.writeFileSync(path.join(incomingDir(dd), name), 'x\n');
+const quiet = (dd) => {
+  const r = doctorErr(dd);
+  assert.ok(r.ok, `expected exit 0, got:\n${r.stderr}`);
+  assert.ok(!WAITING.test(r.stderr), r.stderr);
+};
+
+d = tmp(); scaffold(d);
+incomingFile(d, 'a.csv');
+incomingFile(d, '_b.txt');
+fs.mkdirSync(path.join(incomingDir(d), 'set'));
+incomingFile(d, path.join('set', 'one.txt'));
+incomingFile(d, path.join('set', 'two.txt'));
+check('doctor counts top-level entries waiting in _incoming/ (exit 0)', () => {
+  const r = doctorErr(d);
+  assert.ok(r.ok, r.stderr);
+  assert.ok(r.stderr.includes('  \u00b7 3 item(s) waiting in _incoming/\n'), r.stderr);
+  assert.ok(r.stderr.indexOf('waiting in _incoming/') < r.stderr.indexOf('no problems found'), r.stderr);
+});
+
+fs.rmSync(path.join(d, '.ai', 'lessons'), { recursive: true });
+check('the waiting note also prints beside problems, without counting as one', () => {
+  const r = doctorErr(d);
+  assert.ok(!r.ok);
+  assert.ok(r.stderr.includes('3 item(s) waiting in _incoming/'), r.stderr);
+  assert.ok(r.stderr.includes('\n1 problem(s) found.'), r.stderr);
+});
+
+d = tmp(); scaffold(d);
+incomingFile(d, 'a.csv');
+const nested = path.join(d, 'proj');
+fs.mkdirSync(nested);
+scaffold(nested);
+check('only the nearest layer is counted', () => quiet(nested));
+
+d = tmp(); scaffold(d);
+check('fresh scaffold: nothing waiting', () => quiet(d));
+
+d = tmp(); scaffold(d);
+for (const n of ['.DS_Store', 'README.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.md']) incomingFile(d, n);
+check('dotfiles, README and instruction files are not counted', () => quiet(d));
+
+d = tmp(); scaffold(d);
+fs.rmSync(incomingDir(d), { recursive: true, force: true });
+check('missing _incoming/ is silent', () => quiet(d));
+
+d = tmp(); scaffold(d);
+fs.rmSync(incomingDir(d), { recursive: true, force: true });
+fs.writeFileSync(incomingDir(d), 'x\n');
+check('_incoming as a plain file is silent', () => quiet(d));
+
+d = tmp(); scaffold(d);
+fs.rmSync(incomingDir(d), { recursive: true, force: true });
+fs.symlinkSync(path.join(d, 'nowhere'), incomingDir(d));
+check('_incoming as a dangling symlink is silent', () => quiet(d));
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nDOCTOR OK');
 process.exit(failures ? 1 : 0);

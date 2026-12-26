@@ -22,7 +22,7 @@ worse, it's invisible from the repo. The symptom:
 
 **The fix, in two parts:**
 
-1. The template ships its ignore files **undotted**, as `gitignore` (and `context/gitignore`).
+1. The template ships its ignore files **undotted**, as `gitignore` (also `context/gitignore` and `_incoming/gitignore`).
    npm doesn't touch `gitignore`, so it survives pack and install intact.
 2. Both installers **rename `gitignore` → `.gitignore` on copy** into the target project (see
    [`installer-internals.md`](./installer-internals.md#scaffold-copy--non-clobber-and-the-gitignore-rename)).
