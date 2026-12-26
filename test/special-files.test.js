@@ -126,7 +126,7 @@ if (process.platform !== 'win32') {
       const i = inspect(d);
       assert.ok(!i.info.some((l) => /in force/.test(l)), i.info.join('\n'));
       assert.deepStrictEqual(i.problems, [{ fix: 'hand',
-        text: 'could not check that private files are ignored (git did not answer) \u2014 run `git status` here, fix what it reports, then try again' }]);
+        text: 'could not check that private files are ignored (git did not answer) \u2014 if you trust this project, repair its git repository, then try again' }]);
       assert.ok(i.todo.includes("1 unlisted file(s) in notes/ — run 'dot-ai index'"), 'the rest is still checked');
       assert.deepStrictEqual(gi.publicIgnored(path.join(d, '.ai', 'data'), ['a.md']),
         { ignored: new Set(), note: 'git did not answer', unsure: true });
@@ -152,7 +152,7 @@ if (process.platform !== 'win32') {
         for (const flags of [[], ['--dry-run']]) {
           const r = hanging(d, ['archive', ['.ai', ...p].join('/'), ...flags], on);
           assert.strictEqual(r.status, 2, r.stderr);
-          assert.ok(r.stderr.includes('archive: git did not answer; nothing moved \u2014 run `git status` here'), r.stderr);
+          assert.ok(r.stderr.includes('archive: git did not answer; nothing moved \u2014 if you trust this project, '), r.stderr);
           assert.ok(fs.existsSync(path.join(d, '.ai', ...p)));
         }
       }

@@ -310,6 +310,7 @@ function inspect(opts) {
     // After every check that asks git: what one found doesn't count if another hung.
     const hung = gaveUp(aiDir);
     if (!hung) result.info.push(...ignore.notes);
+    result.gitFailed = hung || ignore.unchecked.length > 0; // then no git command is suggested
     result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
     if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
     result.problems.push(...diagnose(aiDir, opts.templateAiDir), ...ignore.rules.map(problem('rule')), ...ignore.problems.map(problem('git')), ...indexes.problems);
@@ -321,11 +322,11 @@ function inspect(opts) {
 }
 
 // One hint per kind of fix the problems need.
-function hints({ problems, place, aiDir, rules }) {
+function hints({ problems, place, aiDir, rules, gitFailed }) {
   const text = {
     sync: `${rules === 'newer' ? 'Upgrade dot-ai, then run' : 'Run'} ${syncCommand(place, aiDir)} to restore folders, READMEs, and the .gitignore rule.`,
-    rule: "Remove the line starting with '!' that un-ignores them ('git check-ignore -v <path>' names it), or add _* to .ai/.gitignore if it is missing.",
-    git: "Ignore problems above need a git fix (e.g. 'git rm --cached <path>').",
+    rule: "Remove the line starting with '!' that un-ignores them, or add _* to .ai/.gitignore if it is missing.",
+    git: `Ignore problems above need a git fix${gitFailed ? '' : " (e.g. 'git rm --cached <path>')"}.`,
     index: "Fix those rows in the README named above; sync doesn't change index rows.",
   };
   return Object.keys(text).filter((fix) => problems.some((p) => p.fix === fix)).map((fix) => text[fix]);
@@ -455,7 +456,7 @@ function diagnoseIgnore(aiDir) {
   // it was added to protect.
   const tracked = [...files, ...links].filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
   for (const t of tracked.slice(0, 5)) {
-    problems.push(`_-prefixed path is tracked by git, so the _* rule does not apply to it: ${t} — if it should be private, 'git rm --cached' it`);
+    problems.push(`_-prefixed path is tracked by git, so the _* rule does not apply to it: ${t} — if it should be private, stop tracking it`);
   }
   if (tracked.length > 5) {
     problems.push(`...and ${tracked.length - 5} more tracked _-prefixed path(s)`);

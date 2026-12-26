@@ -27,7 +27,8 @@ const hung = new Set(); // projects in which it took longer: git isn't asked the
 const projectOf = (dir) => dir.split(`${path.sep}.ai`)[0];
 const gaveUp = (dir) => hung.has(projectOf(dir));
 const NO_ANSWER = 'git did not answer';
-const GIT_HELP = 'run `git status` here, fix what it reports, then try again';
+// No command to paste: in a project somebody else made, git can run what its config names.
+const GIT_HELP = 'if you trust this project, repair its git repository, then try again';
 
 // Run git, tolerating its absence. status null means git could not be executed,
 // or (timedOut) was stopped after `timeout` ms. Every git call must go through

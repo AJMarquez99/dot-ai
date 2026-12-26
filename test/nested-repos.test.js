@@ -18,7 +18,7 @@ const SRC = path.join(__dirname, '..');
 const FILES = { templateAiDir: path.join(SRC, 'template', '.ai'), instructionsPath: path.join(SRC, 'agent-instructions.md') };
 const inspect = (cwd) => doctorCmd.inspect({ cwd, ...FILES });
 const project = () => { const d = tmp(); scaffold(d); return d; };
-const HELP = '\u2014 run `git status` here, fix what it reports, then try again';
+const HELP = '\u2014 if you trust this project, repair its git repository, then try again';
 const POSIX = process.platform !== 'win32';
 
 // Three ways another repo can sit in .ai/<name>: git answers for none of the paths in
@@ -235,6 +235,25 @@ check('archive: a repo in .ai/ of a project without git changes nothing', () => 
   fs.writeFileSync(path.join(d, '.ai', 'ext', '_x.md'), 'x');
   assert.strictEqual(cli(d, 'archive', '.ai/ext/_x.md').status, 0);
 });
+check('no message suggests a git command where git failed', () => {
+  // git lists the tracked file, then fails or hangs.
+  for (const [then, ms] of [["echo 'fatal: boom' >&2; echo 'run: git config x' >&2; exit 128", 10000], ['exec sleep 20', 400]]) {
+    const d = project(); gitInit(d);
+    fs.writeFileSync(path.join(d, '.ai', 'plans', '_p.md'), 'x'); git(d, 'add', '-f', '.ai/plans/_p.md');
+    fs.writeFileSync(path.join(d, '.ai', 'plans', '_q.md'), 'x');
+    const bin = tmp();
+    fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *check-ignore*) ${then} ;; esac\nPATH="${process.env.PATH}" exec git "$@"\n`, { mode: 0o755 });
+    const code = `require(${JSON.stringify(path.join(SRC, 'src/lib/git-ignore'))}).limits.ms = ${ms};`
+      + `process.argv.splice(1, 0, ${JSON.stringify(CLI)}); require('module').runMain();`;
+    for (const args of [['doctor'], ['index'], ['archive', '.ai/plans/_q.md'], ['sync']]) {
+      const { stderr } = spawnSync(process.execPath, ['-e', code, '--', ...args], { cwd: d, encoding: 'utf8',
+        env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', PATH: `${bin}:${process.env.PATH}` } });
+      assert.ok(!/['\x60]git |git (status|rm|config)/.test(stderr), stderr);
+      if (args[0] === 'doctor') assert.ok(stderr.includes('tracked by git') && stderr.includes(HELP), stderr);
+    }
+  }
+});
+
 // The _ paths that are there, not only made-up names.
 const ruleCase = (name, rules, files, named, unnamed = []) => check(`doctor names _ paths git doesn't ignore: ${name}`, () => {
   const d = project(); gitInit(d);
@@ -249,7 +268,7 @@ const ruleCase = (name, rules, files, named, unnamed = []) => check(`doctor name
   assert.ok(l, r.stderr);
   for (const n of named) assert.ok(l.includes(n), `${n}\n${l}`);
   for (const n of unnamed) assert.ok(!l.includes(n), `${n}\n${l}`);
-  assert.ok(!/verified in force|rm --cached/.test(r.stderr) && /remove the line .*!/i.test(r.stderr), r.stderr);
+  assert.ok(!/verified in force|rm --cached|'git /.test(r.stderr) && /remove the line .*!/i.test(r.stderr), r.stderr);
 });
 ruleCase('a rule in a deeper folder', { 'notes/a/b/.gitignore': '!_*\n' }, { 'notes/a/b/_s.md': 'x', 'notes/a/_t.md': 'x' }, ['notes/a/b/_s.md'], ['_t.md']);
 ruleCase('a rule for one name', { 'notes/.gitignore': '!_secret.md\n' }, { 'notes/_secret.md': 'x', 'notes/_b.md': 'x' }, ['notes/_secret.md'], ['_b.md']);

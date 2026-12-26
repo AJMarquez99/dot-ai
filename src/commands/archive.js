@@ -69,7 +69,7 @@ function run(opts) {
         + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');
     }
     if (!committable && !noRepo && to[0].state !== 'ignored') { // nor does one in archive/
-      refuse(`git could not check if this file stays private (${reason || 'archive/ is a repo of its own'}); nothing moved — ${GIT_HELP}`);
+      refuse(`git could not check if this file stays private (${reason || 'archive/ is a repo of its own'}); nothing moved${reason ? ` — ${GIT_HELP}` : ''}`);
     }
   }
 
