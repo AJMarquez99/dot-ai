@@ -7,12 +7,15 @@ const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, FOLDER_ANSWERS } = requi
 const idx = require('../lib/index-section');
 const { publicIgnored } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
+const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
 // Report private / stale / gitignored-link entries, then add rows for unlisted `entries`.
 function updateIndexFile(dir, file, seed, entries, ignored, publicFile, dry) {
   const rel = path.relative(process.cwd(), file);
+  const why = unusable(file);
+  if (why) { log(`  ${skipLine(why, rel)}`); return; }
   const exists = fs.existsSync(file);
-  const raw = exists ? fs.readFileSync(file, 'utf8') : seed;
+  const raw = exists ? readProjectFile(file) : seed;
   const crlf = /\r\n/.test(raw); // write back with the file's own line endings
   const cur = raw.replace(/\r\n/g, '\n');
   const a = idx.auditIndex({

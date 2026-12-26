@@ -81,7 +81,10 @@ function attempt(target, dry) {
 }
 
 // The lines of a run that --dry-run shows: changes, and what was left alone for a reason.
-const DRY_LINES = /^  (would |warning: |skip \(link\): |skip: .* has newer rules |newer rules )/;
+const DRY_LINES = /^  (would |warning: |skip \((link|not a regular file|too large)\): |skip: .* has newer rules |newer rules )/;
+
+// Of those, the ones a preview always shows: files that need a look.
+const PREVIEW_LINES = /^  (warning: |skip \((not a regular file|too large)\): )/;
 
 const failed = (o) => Boolean(o.error || o.newer);
 
@@ -134,7 +137,7 @@ async function sync(opts) {
   const preview = dropRepeats(targets.map((t) => attempt(t, true)));
   for (const o of preview) {
     sayOutcome(o, describe(o));
-    const shown = o.lines.filter((l) => (dry ? DRY_LINES : /^  warning: /).test(l));
+    const shown = o.lines.filter((l) => (dry ? DRY_LINES : PREVIEW_LINES).test(l));
     for (const l of shown) say(`  ${shorten(opts, l)}`);
   }
   saySkipped(cwd, found.skipped);

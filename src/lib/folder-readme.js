@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const markers = require('./markers');
 const { log } = require('./log');
+const { unusable, skipLine, readProjectFile } = require('./project-file');
 
 // Folder READMEs = a convention-managed block (refreshed by `sync`) + user-owned
 // remainder (the ## Index and any project prose). Same idea as the .ai-convention
@@ -47,13 +48,15 @@ function planRefresh(current, template, legacy) {
   return { action: 'customized', text: cur, blocks: 0 };
 }
 
-// Apply planRefresh to a README on disk. Returns the action (or 'missing').
+// Apply planRefresh to a README on disk. Returns the action (or 'missing' or 'skipped').
 function refreshReadme(readmePath, templatePath, folder, dry) {
   if (!fs.existsSync(readmePath)) return 'missing';
-  const raw = fs.readFileSync(readmePath, 'utf8');
+  const rel = path.relative(process.cwd(), readmePath);
+  const why = unusable(readmePath);
+  if (why) { log(`  ${skipLine(why, rel)}`); return 'skipped'; }
+  const raw = readProjectFile(readmePath);
   const { action, text, blocks } = planRefresh(
     raw, fs.readFileSync(templatePath, 'utf8'), legacyText(folder));
-  const rel = path.relative(process.cwd(), readmePath);
   if (blocks > 1) log(`  warning: ${blocks} managed blocks in ${rel} — remove the extras by hand`);
   if (action === 'malformed') {
     log(`  warning: ${rel} has an incomplete or malformed .ai-folder block — not modified`);

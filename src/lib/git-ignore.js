@@ -21,15 +21,26 @@ const SAFE_ENV = {
                               // tried first and asks for passwords anyway, so it is emptied above
 };
 
+// How long git may take. A project can hold files that make it wait forever.
+const limits = { ms: 10000 };
+const hung = new Set(); // projects in which it took longer: git isn't asked there again
+const projectOf = (dir) => dir.split(`${path.sep}.ai`)[0];
+
 // Run git, tolerating its absence. status null means git could not be executed,
-// or took longer than `timeout` ms (default: no limit). Every git call must go
-// through here, for the settings above.
-function git(args, cwd, input, timeout) {
+// or (timedOut) was stopped after `timeout` ms. Every git call must go through
+// here, for the settings above.
+function git(args, cwd, input, timeout = limits.ms) {
+  const none = { ok: false, status: null, out: '', err: '' };
+  if (hung.has(projectOf(cwd))) return { ...none, timedOut: true };
   // C locale: git translates its messages, and doctor matches one.
   const r = spawnSync('git', [...SAFE_ARGS, ...args], {
-    cwd, encoding: 'utf8', input, timeout, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
+    cwd, encoding: 'utf8', input, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
   });
-  if (r.error) return { ok: false, status: null, out: '', err: '' };
+  if (r.error) {
+    const timedOut = r.error.code === 'ETIMEDOUT';
+    if (timedOut && timeout >= limits.ms) hung.add(projectOf(cwd));
+    return { ...none, timedOut };
+  }
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 
@@ -55,7 +66,7 @@ function classify(dir, names) {
   const quick = quickIgnored(dir, names);
   if (quick) return { git: true, ignored: quick };
   const inside = git(['rev-parse', '--is-inside-work-tree'], dir);
-  if (!inside.ok) return { git: false, reason: 'git could not be run' };
+  if (!inside.ok) return { git: false, reason: inside.timedOut ? 'git took too long' : 'git could not be run' };
   if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
   if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
   if (names.length === 0) return { git: true, ignored: new Set() };
@@ -80,4 +91,4 @@ function ignoredEntries(dir, names) {
   return names.length ? publicIgnored(dir, names).ignored : new Set();
 }
 
-module.exports = { SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored, ignoredEntries };
+module.exports = { limits, SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored, ignoredEntries };

@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { homeDir } = require('./cascade');
+const { unusable, readProjectFile } = require('./project-file');
 
 // Folders that hold copies, not projects.
 const NOT_ENTERED = ['node_modules', '.git', '.ai', 'template', 'templates', 'fixtures', '__fixtures__'];
@@ -28,7 +29,7 @@ function isLinkedWorktree(dir) {
   let target;
   try {
     if (!fs.lstatSync(dotGit).isFile()) return false;
-    target = /^gitdir: (.+)/.exec(fs.readFileSync(dotGit, 'utf8'));
+    target = /^gitdir: (.+)/.exec(readProjectFile(dotGit));
   } catch { return false; }
   if (!target || !/[\\/]worktrees[\\/]/.test(target[1])) return false;
   // A submodule's path can contain /worktrees/ too, but only a worktree has `commondir`.
@@ -64,6 +65,10 @@ function findProjects(root) {
       return;
     }
     const state = layerState(dir);
+    if (dir !== root && unusable(path.join(dir, '.git')) === 'too large') { // can't tell if it is a worktree
+      if (state) skipped.push({ dir, reason: '.git is too large' });
+      return;
+    }
     if (dir !== root && isLinkedWorktree(dir)) {
       if (state) skipped.push({ dir, reason: 'linked worktree' });
       return;

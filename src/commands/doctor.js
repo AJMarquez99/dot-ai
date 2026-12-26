@@ -18,6 +18,7 @@ const { managedFiles, globalConfigFiles, onlyScaffoldFiles, readableReadme } = r
 const { expired, DEFAULT_DAYS } = require('./prune');
 const { git, ignoredEntries } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
+const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
 // A problem is { text, fix }; fix says what repairs it and so which hint is shown:
 // 'sync' | 'git' | 'index' | 'hand' (no hint: the text says what to do).
@@ -27,7 +28,7 @@ const hand = problem('hand');
 const row = problem('index');
 
 // What can't be read is skipped, never a crash.
-function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
+function readText(file) { try { return readProjectFile(file); } catch { return null; } }
 function readDir(dir) { try { return fs.readdirSync(dir); } catch { return []; } }
 
 // Is `dir` a folder whose entries can't be listed or opened?
@@ -101,13 +102,14 @@ function plansOnlyProblem(aiDir, info) {
     + `agent settings (e.g. ~/.claude/settings.json); remove it if empty, or scaffold it with 'dot-ai init'${keep}`;
 }
 
+const indexedFolders = [...FOLDERS, ...OPTIONAL_FOLDERS].filter((f) => !UNINDEXED.includes(f));
+
 // Index health for every indexed folder of the layer (README.md only; _README.md
 // is private and not audited). Problems break the committed-index promise;
 // todo is unfinished work.
 function diagnoseIndexes(aiDir) {
   const problems = [], todo = [];
-  const names = [...FOLDERS, ...OPTIONAL_FOLDERS].filter((f) => !UNINDEXED.includes(f));
-  for (const f of names) {
+  for (const f of indexedFolders) {
     const dir = path.join(aiDir, f);
     const readme = path.join(dir, 'README.md');
     const raw = readText(readme);
@@ -180,6 +182,14 @@ function newestOf(states) {
   return states.filter((s) => s.state === 'newer').map((s) => s.version).sort(compareVersions).pop() || null;
 }
 
+// A line for each file doctor reads in a project (`managed`, the .gitignore and the
+// README of each indexed folder) that is not to be opened.
+function skippedFiles(root, managed) {
+  const others = ['.gitignore', ...indexedFolders.map((f) => path.join(f, 'README.md'))].map((p) => path.join(root, '.ai', p));
+  return [...new Set([...managed, ...others])].filter(unusable)
+    .map((file) => skipLine(unusable(file), path.relative(root, file)));
+}
+
 const conventionBlock = (instructionsPath) => buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
 
 // State of a project's managed blocks: { rules, newer, todo }, where newer is the
@@ -190,6 +200,7 @@ function projectRules(root, { templateAiDir, instructionsPath }, syncCmd) {
     .map((m) => ({ ...m, ...ruleState(m) }));
   const is = (state) => files.filter((f) => f.state === state);
   const todo = is('malformed').filter((f) => !f.folder).map((f) => malformedLine(path.basename(f.file)));
+  todo.push(...skippedFiles(root, files.map((f) => f.file)));
   const newer = newestOf(files);
   if (newer) return { rules: 'newer', newer, todo: [newerLine(newer), ...todo] }; // sync would refuse
   const old = is('old');
@@ -212,6 +223,8 @@ function globalState({ instructionsPath, syncGlobal }) {
   for (const { file, state } of files) {
     if (state === 'old') todo.push(`global rules are out of date: ${file} — run ${syncGlobal}`);
     if (state === 'malformed') todo.push(malformedLine(file));
+    const why = unusable(file);
+    if (why) todo.push(skipLine(why, file));
   }
   return { newer: newestOf(files), todo };
 }
@@ -364,7 +377,7 @@ function diagnoseIgnore(aiDir) {
 
   const inside = git(['rev-parse', '--is-inside-work-tree'], aiDir);
   if (!inside.ok) {
-    notes.push('git not on PATH — could not verify the _* rule is in force');
+    notes.push(`${inside.timedOut ? 'git took too long' : 'git not on PATH'} — could not verify the _* rule is in force`);
     return { problems, notes };
   }
   // Only git's own "not a git repository (or any of the parent directories)" (or
@@ -384,16 +397,22 @@ function diagnoseIgnore(aiDir) {
     return { problems, notes };
   }
 
-  // check-ignore matches rules, not files, so the probe need not exist — and a
+  // check-ignore matches rules, not files, so the probes need not exist — and a
   // path that does not exist cannot be tracked, keeping this independent of the
-  // index check below.
-  const probe = path.join(aiDir, 'knowledge', '_dot-ai-doctor-probe.md');
-  const ci = git(['check-ignore', '-q', probe], aiDir);
-  if (ci.status === 0) {
-    notes.push('_* rule verified in force (git ignores _-prefixed paths under .ai/)');
-  } else if (ci.status === 1) {
-    problems.push('the _* rule is NOT in force — git does not ignore _-prefixed paths under .ai/ '
-      + '(check for a later negating line in .ai/.gitignore, or a missing/unreadable .ai/.gitignore)');
+  // index check below. Any folder can have a .gitignore of its own, so each is
+  // probed, but not a linked one: git refuses paths beyond a link.
+  const folders = ['', ...[...FOLDERS, INCOMING].filter((f) => fs.existsSync(path.join(aiDir, f)) && !isLink(path.join(aiDir, f)))
+    .map((f) => `${f}/`)];
+  const probe = (folder) => `${folder}_dot-ai-doctor-probe.md`;
+  const ci = git(['check-ignore', '-z', '--stdin'], aiDir, folders.map((f) => `${probe(f)}\0`).join(''));
+  if (ci.status === 0 || ci.status === 1) {
+    const ignored = new Set(ci.out.split('\0'));
+    const open = folders.filter((f) => !ignored.has(probe(f))).map((f) => f || '.ai/');
+    if (!open.length) notes.push('_* rule verified in force (git ignores _-prefixed paths under .ai/)');
+    else {
+      problems.push(`the _* rule is NOT in force — git does not ignore _-prefixed paths in ${open.join(', ')} `
+        + '(check for a later negating line in .ai/.gitignore or the folder\'s own, or a missing/unreadable .ai/.gitignore)');
+    }
   } else {
     notes.push('could not verify the _* rule (git check-ignore did not answer)');
   }

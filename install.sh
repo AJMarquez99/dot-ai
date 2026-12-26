@@ -234,6 +234,16 @@ elif [ "$ANY_FLAG" -eq 0 ] && [ -r /dev/tty ] \
   case "$pans" in [Nn]*) WANT_PLANS=0 ;; esac
 fi
 
+# May $1, a file of the project, be opened? Yes if it is missing or a regular file (or a
+# link to one) of at most 5 MB; otherwise says why not. Opening a FIFO or a device
+# could wait or read forever. Mirrors project-file.js.
+readable() {
+  [ -e "$1" ] || return 0
+  if [ ! -f "$1" ]; then log "  skip (not a regular file): $1"; return 1; fi
+  size=$(wc -c < "$1") || exit 1
+  if [ "$((size))" -gt 5242880 ]; then log "  skip (too large): $1"; return 1; fi
+}
+
 # Resolve an MD target: project-local by default, or under $HOME when --global.
 # $1 = filename (CLAUDE.md), $2 = global subdir (.claude)
 md_target() {
@@ -282,6 +292,7 @@ newer_rules() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" "$AWK_LIB"'
 # values passed with -v, and getline also handles a block that isn't at EOF.
 inject() {
   target="$1"
+  readable "$target" || return 0
   bf=$(mktemp)
   printf '%s\n%s\n\n%s\n' "$BEGIN" "$(cat "$SRC/agent-instructions.md")" "$END" > "$bf"
   if [ -f "$target" ] && grep -qF "$BEGIN" "$target"; then
@@ -355,6 +366,7 @@ fi
 
 merge_json() {
   f="$1"; key="$2"; val="$3"
+  readable "$f" || return 0
   if [ "$DRY" -eq 1 ]; then
     log "  would set $key=$val in: $f"
     return 0

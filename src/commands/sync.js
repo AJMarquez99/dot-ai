@@ -7,6 +7,7 @@ const { log } = require('../lib/log');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
 const { FOLDER_BEGIN, FOLDER_END, refreshReadme } = require('../lib/folder-readme');
+const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 const { blockVersion, compareVersions } = require('../lib/version-line');
 
 // True if a folder has no user content — it holds at most README.md and/or .gitignore
@@ -16,10 +17,10 @@ function onlyScaffoldFiles(dir) {
   return entries.every((e) => e === 'README.md' || e === '.gitignore');
 }
 
-// False if a folder has a README that can't be read: its content can't be judged.
+// False if a folder has a README that can't or mustn't be read: its content can't be judged.
 function readableReadme(dir) {
   if (!fs.readdirSync(dir).includes('README.md')) return true;
-  try { fs.readFileSync(path.join(dir, 'README.md')); return true; } catch { return false; }
+  try { readProjectFile(path.join(dir, 'README.md')); return true; } catch { return false; }
 }
 
 // Remove non-manifest, non-_ folders that the template no longer defines and that
@@ -35,6 +36,9 @@ function pruneStaleFolders(aiDir, dry) {
     try { st = fs.statSync(full); } catch { continue; } // dangling link, unreadable
     if (!st.isDirectory() || isLink(full)) continue;
     if (isCanonical(name)) continue;             // template-defined
+    const readme = path.join(full, 'README.md');
+    const why = unusable(readme);
+    if (why) { log(`  ${skipLine(why, path.relative(process.cwd(), readme))}`); continue; }
     try {
       if (!onlyScaffoldFiles(full)) continue;    // has user content
     } catch { continue; }                        // unreadable folder: can't be judged
@@ -48,17 +52,18 @@ function pruneStaleFolders(aiDir, dry) {
 }
 
 // Rewrite an existing convention block (only if present) to the latest instructions.
+// (An unusable file goes to inject too, which only says that it is skipped.)
 // The conventionInstalled guard guarantees the file exists AND has the block, so
 // inject() takes its in-place replace branch — it never newly-wires a block-less file.
 function resyncBlock(file, block, dry) {
-  if (!conventionInstalled(file)) return undefined; // never newly-wires
+  if (!unusable(file) && !conventionInstalled(file)) return undefined; // never newly-wires
   return inject(file, block, dry);                  // delegates the BEGIN..END replace to wiring.inject
 }
 
 // A user's own _incoming/README.md is left alone; only one carrying our marker is managed.
 function isManagedIncoming(readme) {
   let text;
-  try { text = fs.readFileSync(readme, 'utf8'); } catch { return false; } // missing, a directory, unreadable
+  try { text = readProjectFile(readme); } catch { return false; } // missing, unreadable
   return text.split('\n').some((l) => l.trim() === INCOMING_MARKER);
 }
 
@@ -80,7 +85,7 @@ function folderReadmes(templateAiDir, aiDir) {
     const folder = path.basename(path.dirname(tpl));
     const readme = path.join(aiDir, folder, 'README.md');
     if (isLinked(readme)) continue;
-    if (folder === INCOMING && !isManagedIncoming(readme)) continue;
+    if (folder === INCOMING && !unusable(readme) && !isManagedIncoming(readme)) continue;
     out.push({ folder, tpl, readme });
   }
   return out;
@@ -105,8 +110,7 @@ function unshippedReadmes(templateAiDir, aiDir) {
   return names
     .filter((name) => !name.startsWith('_') && !fs.existsSync(path.join(templateAiDir, name)))
     .map((name) => path.join(aiDir, name, 'README.md'))
-    .filter((readme) => !isLinked(readme))
-    .filter((readme) => { try { return fs.statSync(readme).isFile(); } catch { return false; } });
+    .filter((readme) => !isLinked(readme) && fs.existsSync(readme));
 }
 
 const localConfigFiles = (root) => ['CLAUDE.md', 'GEMINI.md', 'AGENTS.md'].map((f) => path.join(root, f));
@@ -122,7 +126,7 @@ function managedFiles(root, block, templateAiDir) {
   const aiDir = path.join(root, '.ai');
   const config = { begin: BEGIN, end: END, folder: null, refreshed: true };
   const readme = { begin: FOLDER_BEGIN, end: FOLDER_END };
-  const shippedIn = (file) => blockVersion(fs.readFileSync(file, 'utf8'), FOLDER_BEGIN, FOLDER_END);
+  const shippedIn = (shipped) => blockVersion(fs.readFileSync(shipped, 'utf8'), FOLDER_BEGIN, FOLDER_END);
   const conventionVersion = blockVersion(block, BEGIN, END);
   const highest = [...folderTemplates(templateAiDir), path.join(templateAiDir, 'templates', 'folder-README.md')]
     .map(shippedIn)
@@ -142,8 +146,9 @@ function managedFiles(root, block, templateAiDir) {
 function newerProjectRules(root, block, templateAiDir) {
   let found = null;
   for (const m of managedFiles(root, block, templateAiDir)) {
+    if (unusable(m.file)) continue; // skipped, with a line, when its turn comes
     let text;
-    try { text = fs.readFileSync(m.file, 'utf8'); } catch (e) {
+    try { text = readProjectFile(m.file); } catch (e) {
       if (m.refreshed) throw e; // sync would have to update it: stop before any write
       continue;                 // no version known (and its folder isn't pruned)
     }
@@ -163,7 +168,7 @@ function resyncConfigs(files, block, dry, updated) {
   for (const f of files) {
     const result = resyncBlock(f, block, dry);
     if (result === 'newer') {
-      const version = blockVersion(fs.readFileSync(f, 'utf8'), BEGIN, END);
+      const version = blockVersion(readProjectFile(f), BEGIN, END);
       if (compareVersions(version, newer) > 0) newer = version;
     }
     if (result !== 'updated') continue;

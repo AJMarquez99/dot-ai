@@ -4,6 +4,7 @@ const path = require('path');
 const os = require('os');
 const markers = require('./markers');
 const { log } = require('./log');
+const { unusable, skipLine, readProjectFile } = require('./project-file');
 const { newerThan } = require('./version-line');
 
 const BEGIN = '<!-- BEGIN .ai-convention -->';
@@ -21,9 +22,11 @@ function buildBlock(instructionsText) {
 }
 
 // Replace every BEGIN/END pair via the shared line-based state machine (markers.js), which install.sh mirrors in awk — never a regex against raw text, so the two runners can't diverge on where a line boundary falls.
-// Returns 'updated' | 'unchanged' | 'appended' | 'malformed' | 'newer'; a dry run returns what would happen.
+// Returns 'updated' | 'unchanged' | 'appended' | 'malformed' | 'newer' | 'skipped'; a dry run returns what would happen.
 function inject(target, block, dry) {
-  const cur = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
+  const why = unusable(target);
+  if (why) { log(`  ${skipLine(why, target)}`); return 'skipped'; }
+  const cur = fs.existsSync(target) ? readProjectFile(target) : null;
   if (cur !== null && cur.includes(BEGIN)) {
     const r = markers.replaceBlocks(cur, BEGIN, END, block);
     if (r.status !== 'ok') {
@@ -56,8 +59,8 @@ function globalConfigFile(tool) {
 
 // True if a config file already carries the installer-written block (BEGIN marker).
 function conventionInstalled(file) {
-  if (!file || !fs.existsSync(file)) return false;
-  return fs.readFileSync(file, 'utf8').includes(BEGIN);
+  if (!file || !fs.existsSync(file) || unusable(file)) return false;
+  return readProjectFile(file).includes(BEGIN);
 }
 
 function setDeep(obj, keyPath, value) {
@@ -71,10 +74,12 @@ function setDeep(obj, keyPath, value) {
 }
 
 function mergeJsonSetting(file, keyPath, value, dry) {
+  const why = unusable(file);
+  if (why) { log(`  ${skipLine(why, file)}`); return; }
   if (dry) { log(`  would set ${keyPath}=${value} in: ${file}`); return; }
   let data = {};
   if (fs.existsSync(file)) {
-    const raw = fs.readFileSync(file, 'utf8').trim();
+    const raw = readProjectFile(file).trim();
     if (raw) {
       try { data = JSON.parse(raw); }
       catch { log(`  skip (invalid JSON): ${file}`); return; }

@@ -1039,6 +1039,46 @@ long_line_case() {
   pass "long lines"
 }
 
+# Run a command for at most 10 s: one that opens a FIFO would wait forever.
+limited() {
+  node -e 'const r = require("child_process").spawnSync(process.argv[1], process.argv.slice(2),
+    { stdio: "inherit", timeout: 10000, killSignal: "SIGKILL" }); process.exit(r.status === null ? 124 : r.status)' "$@"
+}
+
+# A config or settings file that is no regular file, or larger than 5 MB, is skipped
+# with one line and never opened.
+special_files_case() {
+  work=$(mktemp -d); cd "$work"; mkdir .ai .claude
+  for kind in fifo folder device large limit; do
+    for r in "sh $REPO_ROOT/install.sh" "node $REPO_ROOT/bin/cli.js"; do
+      rm -rf CLAUDE.md .claude/settings.local.json
+      for f in CLAUDE.md .claude/settings.local.json; do
+        case "$kind" in
+          fifo) mkfifo "$f"; why='not a regular file' ;;
+          folder) mkdir "$f"; why='not a regular file' ;;
+          device) ln -s /dev/zero "$f"; why='not a regular file' ;;
+          large) head -c 5242881 /dev/zero | tr '\0' ' ' > "$f"; why='too large' ;;
+          limit) head -c 5242880 /dev/zero | tr '\0' ' ' > "$f"; why='' ;;
+        esac
+      done
+      rc=0
+      # shellcheck disable=SC2086
+      limited $r --claude > log 2>&1 || rc=$?
+      [ "$rc" -eq 0 ] || fail "$kind file ($r): exited $rc: $(cat log)"
+      if [ -z "$why" ]; then
+        grep -qF 'appended block to: CLAUDE.md' log || fail "$kind file ($r): not read"
+        grep -qF 'set plansDirectory' log || fail "$kind settings file ($r): not read"
+      else
+        for f in CLAUDE.md .claude/settings.local.json; do
+          [ "$(grep -F "$f" log)" = "  skip ($why): $f" ] || fail "$kind file ($r): wrong message: $(cat log)"
+        done
+      fi
+    done
+  done
+  cd /; rm -rf "$work"
+  pass "files that are not read"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -1128,4 +1168,5 @@ empty_result_case
 engines_case
 linked_layer_case
 long_line_case
+special_files_case
 printf 'ALL PASS\n'
