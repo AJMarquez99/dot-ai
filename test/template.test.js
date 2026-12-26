@@ -37,7 +37,7 @@ for (const f of FOLDERS) {
 }
 check('templates/folder-README.md is a managed block plus an empty index', () => {
   const t = read('templates', 'folder-README.md');
-  assert.ok(t.startsWith(fr.FOLDER_BEGIN));
+  assert.ok(t.startsWith(`${fr.FOLDER_BEGIN}\n<!-- .ai-version `), 'must start with BEGIN marker then version line');
   assert.ok(fr.extractBlock(t).includes('**Loading:**'));
   assert.ok(t.endsWith(`${fr.FOLDER_END}\n\n${INDEX_HEADER}`));
 });
@@ -83,7 +83,8 @@ const managedText = (rel) => {
 const outsideFences = (t) => t.replace(/^```[\s\S]*?^```$/gm, '');
 
 check('agent-instructions.md starts with the version line', () => {
-  assert.ok(managedText('agent-instructions.md').startsWith('<!-- .ai-version 1.4.0 -->\n\n# '));
+  const { version } = managed['agent-instructions.md'];
+  assert.ok(managedText('agent-instructions.md').startsWith(`<!-- .ai-version ${version} -->\n\n# `));
 });
 check('managed-text.json lists exactly the managed files', () => {
   assert.deepStrictEqual(Object.keys(managed).sort(), [...MANAGED_FILES].sort());

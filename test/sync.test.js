@@ -346,7 +346,7 @@ for (const [name, make] of [
     check(`sync ${args.join(' ')} with a newer ${name} changes nothing and exits 1`, () => {
       assert.strictEqual(r.status, 1, r.stderr);
       assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed\n'), r.stderr);
-      assert.ok(!r.stderr.includes('Done.'), r.stderr);
+      assert.ok(!r.stderr.includes('Done'), r.stderr);
       assert.deepStrictEqual([tree(d), tree(home)], was);
     });
   }
@@ -372,6 +372,8 @@ check('sync --global with only a newer home file syncs the project, skips that f
   assert.strictEqual(fs.readFileSync(homeCfg, 'utf8'), newerBlock);
   assert.ok(!fs.readFileSync(path.join(d, 'GEMINI.md'), 'utf8').includes('OLD'));
   assert.ok(exists(d, '.ai', 'audits') && !exists(d, '.ai', 'oldfolder'));
+  assert.ok(resHome.stderr.endsWith('\nDone, except files with newer rules.\n'), resHome.stderr);
+  assert.ok(!resHome.stderr.includes('Done.'), resHome.stderr);
 });
 
 // Folders this version doesn't ship: a newer dot-ai may have added them.
@@ -543,6 +545,23 @@ for (const [name, plant] of Object.entries(LINKED)) {
       const lines = r.stderr.split('\n').filter((l) => l.includes(`.ai/${rel}`));
       if (!silent) assert.deepStrictEqual(lines, [`  skip (link): .ai/${rel}`]);
       assert.ok(!/would|updated|removed|add:/.test(r.stderr), r.stderr);
+    }
+  });
+}
+// root reads a mode-000 folder anyway, and Windows has no such mode.
+if (process.platform !== 'win32' && process.getuid() !== 0) {
+  check('sync skips a folder it cannot read and finishes', () => {
+    const dd = tmp();
+    const locked = path.join(dd, '.ai', 'locked');
+    fs.mkdirSync(locked, { recursive: true });
+    fs.chmodSync(locked, 0o000);
+    try {
+      const r = syncAt(dd);
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.ok(r.stderr.endsWith('\nDone.\n'), r.stderr);
+      assert.ok(fs.existsSync(locked));
+    } finally {
+      fs.chmodSync(locked, 0o755);
     }
   });
 }

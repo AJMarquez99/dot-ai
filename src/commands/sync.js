@@ -35,7 +35,9 @@ function pruneStaleFolders(aiDir, dry) {
     try { st = fs.statSync(full); } catch { continue; } // dangling link, unreadable
     if (!st.isDirectory() || isLink(full)) continue;
     if (isCanonical(name)) continue;             // template-defined
-    if (!onlyScaffoldFiles(full)) continue;      // has user content
+    try {
+      if (!onlyScaffoldFiles(full)) continue;    // has user content
+    } catch { continue; }                        // unreadable folder: can't be judged
     if (!readableReadme(full)) continue;
     changes.push({ kind: 'remove', path: full });
     if (dry) { log(`  would remove stale folder: ${name}`); continue; }
@@ -207,6 +209,8 @@ function run(opts) {
   const updated = new Set();
   const local = resyncConfigs(localConfigFiles(cwd), block, dry, updated);
   const user = isGlobal ? syncGlobal(opts, updated) : { changes: [] };
+  // The project is done; the skipped user-level file was named above.
+  if (user.newer) log('Done, except files with newer rules.');
   return outcome([...changes, ...local.changes, ...user.changes], local.newer || user.newer);
 }
 
