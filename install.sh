@@ -181,7 +181,11 @@ log "Installing .ai/ scaffold…"
 if [ -L .ai ]; then
   # shellcheck disable=SC1007
   real=$(CDPATH= cd -- .ai 2>/dev/null && pwd -P) || real=$(readlink .ai)
-  log "  skip (link): .ai -> $(printable "$real") — run dot-ai where the real folder is"
+  case "$real" in
+    .ai|*/.ai) advice='run dot-ai where the real folder is' ;;
+    *) advice='make .ai the real folder and link the other place to it' ;;
+  esac
+  log "  skip (link): .ai -> $(printable "$real") — $advice"
 else
   scaffold
 fi

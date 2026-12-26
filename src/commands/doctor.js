@@ -5,7 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
-const { isLink, linkTarget } = require('../lib/scaffold');
+const { isLink, linkTarget, linkAdvice } = require('../lib/scaffold');
 const { plansOnly } = require('../lib/projects');
 const idx = require('../lib/index-section');
 const markers = require('../lib/markers');
@@ -16,9 +16,9 @@ const { today } = require('../lib/dates');
 const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
 const { managedFiles, globalConfigFiles, staleFolders } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
-const { git, ignoredEntries, gaveUp, firstLine, repoState, indexed, isSeparate, NO_ANSWER } = require('../lib/git-ignore');
+const { git, ignoredEntries, gaveUp, firstLine, repoState, indexed, isSeparate, NO_ANSWER, GIT_HELP } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
-const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
+const { unusable, readProjectFile } = require('../lib/project-file');
 
 // A problem is { text, fix }; fix says what repairs it and so which hint is shown:
 // 'sync' | 'git' | 'index' | 'hand' (no hint: the text says what to do).
@@ -86,7 +86,8 @@ function diagnose(aiDir, templateAiDir) {
       : 'stray file .ai/.ai inside the layer — remove it'));
   }
 
-  return problems;
+  // sync changes nothing through a linked .ai/ (scaffold.skipLinked), so it can't fix these.
+  return isLink(aiDir) ? problems.filter((p) => p.fix !== 'sync') : problems;
 }
 
 function plansOnlyProblem(aiDir, info) {
@@ -168,6 +169,8 @@ function distinct(files) {
 
 const malformedLine = (name) => `${name} has an incomplete or malformed convention block — fix it by hand`;
 
+const unusableLine = (name, why) => `${name} is ${why} — it is not read or updated; fix or remove it by hand`;
+
 const newerLine = (version) => `newer rules (${version}) than this dot-ai — upgrade dot-ai`;
 
 // The highest version among files with newer rules, or null.
@@ -180,7 +183,7 @@ function newestOf(states) {
 function skippedFiles(root, managed) {
   const others = ['.gitignore', ...indexedFolders.map((f) => path.join(f, 'README.md'))].map((p) => path.join(root, '.ai', p));
   return [...new Set([...managed, ...others])].filter(unusable)
-    .map((file) => skipLine(unusable(file), path.relative(root, file)));
+    .map((file) => unusableLine(path.relative(root, file), unusable(file)));
 }
 
 const conventionBlock = (instructionsPath) => buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
@@ -217,7 +220,7 @@ function globalState({ instructionsPath, syncGlobal }) {
     if (state === 'old') todo.push(`global rules are out of date: ${file} — run ${syncGlobal}`);
     if (state === 'malformed') todo.push(malformedLine(file));
     const why = unusable(file);
-    if (why) todo.push(skipLine(why, file));
+    if (why) todo.push(unusableLine(file, why));
   }
   return { newer: newestOf(files), todo };
 }
@@ -296,7 +299,7 @@ function inspect(opts) {
   const target = linkTarget(aiDir);
   const result = { aiDir, chain, problems: [], info: placeInfo(location, aiDir), todo: [], rules: 'none', newer: null, place };
 
-  if (target !== null) result.info.push(`.ai/ is a link to ${target} — it is only updated from there`);
+  if (target !== null) result.info.push(`.ai/ is a link to ${target} — ${linkAdvice(target, 'it is only updated from there')}`);
   if (!strays.some((s) => s.ai === aiDir)) { // a plans-only layer has no scaffold to check
     const ignore = diagnoseIgnore(aiDir);
     const indexes = diagnoseIndexes(aiDir);
@@ -309,9 +312,9 @@ function inspect(opts) {
     if (!hung) result.info.push(...ignore.notes);
     result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
     if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
-    result.problems.push(...diagnose(aiDir, opts.templateAiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
-    if (!hung) result.problems.push(...ignore.unchecked.map(hand));
-    else result.problems.push(hand(`${NO_ANSWER} — could not verify that private files are ignored; check the .gitignore files in this project`));
+    result.problems.push(...diagnose(aiDir, opts.templateAiDir), ...ignore.rules.map(problem('rule')), ...ignore.problems.map(problem('git')), ...indexes.problems);
+    if (!hung) result.problems.push(...ignore.unchecked.map((text) => hand(`${text} — ${GIT_HELP}`)));
+    else result.problems.push(hand(`could not check that private files are ignored (${NO_ANSWER}) — ${GIT_HELP}`));
   }
   result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(hand));
   return result;
@@ -321,10 +324,10 @@ function inspect(opts) {
 function hints({ problems, place, aiDir, rules }) {
   const text = {
     sync: `${rules === 'newer' ? 'Upgrade dot-ai, then run' : 'Run'} ${syncCommand(place, aiDir)} to restore folders, READMEs, and the .gitignore rule.`,
+    rule: "Remove the line starting with '!' that un-ignores them ('git check-ignore -v <path>' names it), or add _* to .ai/.gitignore if it is missing.",
     git: "Ignore problems above need a git fix (e.g. 'git rm --cached <path>').",
     index: "Fix those rows in the README named above; sync doesn't change index rows.",
   };
-  if (isLink(aiDir)) delete text.sync; // it would change nothing: see scaffold.skipLinked
   return Object.keys(text).filter((fix) => problems.some((p) => p.fix === fix)).map((fix) => text[fix]);
 }
 
@@ -360,16 +363,44 @@ async function run(opts) {
   process.exit(problems.length ? 1 : 0);
 }
 
+// How far doctor looks for _ paths: entries read, and time (a slow disk, many repos).
+const limits = { entries: 20000, ms: 5000 };
+
+// The folders directly in .ai/ to probe (as 'name/', '' being .ai/ itself), and the _ paths
+// that are there: { folders, paths, cut }. Names only, the upper levels first. Nothing in a
+// _ folder (git ignores it as a whole), a linked one (git refuses paths beyond a link) or
+// one `separate` says yes to. cut: a limit was reached.
+function privatePaths(aiDir, separate) {
+  const folders = [''], paths = [], queue = [''], end = Date.now() + limits.ms;
+  let n = 0;
+  for (const dir of queue) {
+    let entries = [];
+    try { entries = fs.readdirSync(path.join(aiDir, dir), { withFileTypes: true }); } catch { /* unreadable */ }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (e.name === '.git') continue;
+      if (++n > limits.entries || Date.now() > end) return { folders, paths, cut: true };
+      const rel = `${dir}${e.name}`, incoming = rel === INCOMING; // ignored by its own rule
+      if (e.name.startsWith('_') && !incoming) { paths.push(rel); continue; }
+      if (!e.isDirectory() || separate(rel)) continue;
+      if (!dir) folders.push(`${rel}/`);
+      if (!incoming) queue.push(`${rel}/`);
+    }
+  }
+  return { folders, paths, cut: false };
+}
+
 // Verify the _* local-prefix rule is actually IN FORCE, rather than merely
 // present as a line in .ai/.gitignore. Reading the line answers "is the rule
 // written down"; the convention's promise is "is this path ignored", and those
 // differ whenever there is no repo, a later line in .ai/.gitignore negates the
 // rule, or a _-prefixed file was force-added before the rule existed.
 //
-// Returns { problems, notes, unchecked }, each a string[]: `notes` are states worth
-// reporting that are not faults (no repo, no git), `problems` are cases where the promise
-// is broken, `unchecked` are ones where a repo is there but git can't tell.
+// Returns { rules, problems, notes, unchecked }, each a string[]: `notes` are states worth
+// reporting that are not faults (no repo, no git), `rules` and `problems` are cases where
+// the promise is broken, by a rule or by a tracked file, `unchecked` are ones where a repo
+// is there but git can't tell.
 function diagnoseIgnore(aiDir) {
+  const rules = [];
   const problems = [];
   const notes = [];
   const unchecked = [];
@@ -378,7 +409,7 @@ function diagnoseIgnore(aiDir) {
   if (inside.state === 'missing') notes.push('git not on PATH — could not verify the _* rule is in force');
   if (inside.state === 'none') notes.push('not a git repository — the _* rule is inert here (nothing can be committed either)');
   if (inside.state === 'unknown') unchecked.push(`could not check the _* rule (${inside.reason})`);
-  if (inside.state !== 'repo') return { problems, notes, unchecked };
+  if (inside.state !== 'repo') return { rules, problems, notes, unchecked };
 
   const index = indexed(aiDir);
   if (index.reason) unchecked.push(`could not check for tracked _-prefixed files (${index.reason})`);
@@ -387,33 +418,37 @@ function diagnoseIgnore(aiDir) {
   // check-ignore matches rules, not files, so the probes need not exist — and a
   // path that does not exist cannot be tracked, keeping this independent of the
   // index check below. Any folder can have a .gitignore of its own, so each is
-  // probed, shipped or not. Not a linked one (git refuses paths beyond a link), one
-  // whose files this repo leaves alone, nor a private one, which the rule covers as a
-  // whole. ./ keeps git from reading a leading ':' as syntax.
-  const folders = ['', ...readDir(aiDir)
-    .filter((f) => (f === INCOMING || !f.startsWith('_')) && f !== '.git' && fs.lstatSync(path.join(aiDir, f)).isDirectory()
-      && !(!index.reason && isSeparate(aiDir, f, index)))
-    .map((f) => `${f}/`).sort()];
-  const probe = (folder) => `./${folder}_dot-ai-doctor-probe.md`;
+  // probed, shipped or not. A rule can be for one name or a deeper folder, so the _ paths
+  // that are there are asked about too. ./ keeps git from reading a leading ':' as syntax.
+  const { folders, paths, cut } = privatePaths(aiDir, (f) => !index.reason && isSeparate(aiDir, f, index));
+  const probe = (folder) => `${folder}_dot-ai-doctor-probe.md`;
+  const untracked = paths.filter((p) => !files.has(p) && !links.has(p)); // see below for the others
+  const groups = folders.map((f) => ({ f, ask: [probe(f), ...untracked.filter((p) => (f ? p.startsWith(f) : !p.includes('/')))] }));
   const ask = (some) => {
-    const r = git(['check-ignore', '-z', '--stdin'], aiDir, some.map((f) => `${probe(f)}\0`).join(''));
+    const r = git(['check-ignore', '-z', '--stdin'], aiDir, some.map((p) => `./${p}\0`).join(''));
     if (r.status !== 0 && r.status !== 1) return { why: `git check-ignore failed${firstLine(r)}` };
     const ignored = new Set(r.out.split('\0'));
-    return { open: some.filter((f) => !ignored.has(probe(f))) };
+    return { open: some.filter((p) => !ignored.has(`./${p}`)) };
   };
   const name = (f) => f || '.ai/';
-  // One path that git refuses (in a submodule that isn't checked out) fails the whole
-  // call, so then ask for each folder alone.
-  const together = ask(folders);
-  const answers = together.open ? [together] : folders.map((f) => ({ f, ...ask([f]) }));
-  const open = answers.flatMap((a) => a.open || []);
+  // One path that git refuses (in a submodule it knows by another spelling) fails the
+  // whole call, so then ask for each folder alone.
+  const together = ask(groups.flatMap((g) => g.ask));
+  const answers = together.open ? [together] : groups.map((g) => ({ f: g.f, ...ask(g.ask) }));
+  const exposed = new Set(answers.flatMap((a) => a.open || []));
+  const open = folders.filter((f) => exposed.has(probe(f)));
+  const there = untracked.filter((p) => exposed.has(p));
   const failed = answers.filter((a) => !a.open);
   if (open.length) {
-    problems.push(`the _* rule is NOT in force — git does not ignore _-prefixed paths in ${open.map(name).join(', ')} `
+    rules.push(`the _* rule is NOT in force — git does not ignore _-prefixed paths in ${open.map(name).join(', ')} `
       + '(check for a later negating line in .ai/.gitignore or the folder\'s own, or a missing/unreadable .ai/.gitignore)');
   }
+  if (there.length) {
+    rules.push(`git does not ignore ${there.slice(0, 5).join(', ')}${there.length > 5 ? ` and ${there.length - 5} more` : ''} — the _ marks it as private, but it can be committed`);
+  }
   if (failed.length) unchecked.push(`could not check the _* rule in ${failed.map((a) => name(a.f)).join(', ')} (${failed[0].why})`);
-  if (!open.length && !failed.length) notes.push('_* rule verified in force (git ignores _-prefixed paths under .ai/)');
+  if (cut) notes.push(`_* rule checked in part: .ai/ has too much in it to look at everything (limit: ${limits.entries} entries or ${limits.ms / 1000} s)`);
+  else if (!exposed.size && !failed.length) notes.push('_* rule verified in force (git ignores _-prefixed paths under .ai/)');
 
   // A tracked _-prefixed path is ignored by nothing: gitignore does not apply to
   // files already in the index, so the rule silently fails for exactly the files
@@ -426,7 +461,7 @@ function diagnoseIgnore(aiDir) {
     problems.push(`...and ${tracked.length - 5} more tracked _-prefixed path(s)`);
   }
 
-  return { problems, notes, unchecked };
+  return { rules, problems, notes, unchecked };
 }
 
-module.exports = { run, inspect, globalRules, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes, incomingWaiting };
+module.exports = { limits, run, inspect, globalRules, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes, incomingWaiting };

@@ -27,6 +27,7 @@ const hung = new Set(); // projects in which it took longer: git isn't asked the
 const projectOf = (dir) => dir.split(`${path.sep}.ai`)[0];
 const gaveUp = (dir) => hung.has(projectOf(dir));
 const NO_ANSWER = 'git did not answer';
+const GIT_HELP = 'run `git status` here, fix what it reports, then try again';
 
 // Run git, tolerating its absence. status null means git could not be executed,
 // or (timedOut) was stopped after `timeout` ms. Every git call must go through
@@ -168,4 +169,4 @@ function ignoredEntries(dir, names) {
   return names.length ? publicIgnored(dir, names).ignored : new Set();
 }
 
-module.exports = { limits, gaveUp, firstLine, repoState, indexed, isSeparate, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };
+module.exports = { limits, gaveUp, firstLine, repoState, indexed, isSeparate, NO_ANSWER, GIT_HELP, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };

@@ -14,7 +14,8 @@ it uses that tree as `SRC`. Otherwise it `mktemp -d`s a temp dir, downloads
 `github.com/$REPO/archive/refs/heads/$REF.tar.gz`, and untars with `--strip-components=1`
 (the `mktemp`/`curl` branch), cleaning up via an `EXIT` trap (`cleanup`). Piped (`curl … | sh`), `$0`
 is only the shell's name, so the current folder is never a source, whatever it holds
-(`piped_case`, `clone_case`). A download that fails, or a source without `template/.ai` or with a
+(`piped_case`, `clone_case`). Run through a symlink in another folder, it downloads too instead of
+using the clone the link points to. A download that fails, or a source without `template/.ai` or with a
 missing or empty `agent-instructions.md`, stops the run before anything is written.
 
 `--help` is handled by a pre-scan *before* source resolution (the pre-scan loop) so it never triggers
@@ -196,8 +197,9 @@ never prunes a linked folder. Both installers print `skip (link): <path>` (`isLi
 
 A `.ai` that is itself a link belongs to wherever the folder really is, so nothing is changed through
 it: all three print `skip (link): .ai -> <real path> — run dot-ai where the real folder is` and still
-update the project's config files (`skipLinked` in `src/lib/scaffold.js`). `doctor` reads it, but
-doesn't suggest a `sync` for it.
+update the project's config files (`skipLinked` in `src/lib/scaffold.js`). dot-ai only works on a
+folder named `.ai`, so if the real one has another name the line says to turn the link around
+(`linkAdvice`). `doctor` reads a linked `.ai`, but lists nothing that only a `sync` could fix.
 
 ## Files that are not opened
 
@@ -250,10 +252,12 @@ parent directories)", without a `.git` at or above, means no repo (`failure()`).
 files the project's repo leaves alone (`isSeparate()`): submodules in its index, checked out or not,
 and repos that git confirms, as long as nothing in the folder is tracked (git adds files beside
 tracked ones whatever `.git` is there). A `.git` alone proves nothing. If the joint call still fails,
-it asks for each folder alone and reports the ones git can't check.
+it asks for each folder alone and reports the ones git can't check. Besides a made-up name per folder,
+it asks about the `_` paths that are there, at any depth, up to a limit (`privatePaths()`).
 
 `archive` asks about the file and its destination separately, each from `.ai/` and from its own
-folder (`fileStates()`). A file only counts as committable already if the project's repo says so.
+folder (`fileStates()`). Only the project's repo decides: whether a file is committable already, and
+whether the destination is ignored.
 
 On git older than 2.38 the bare-repo setting has no effect.
 

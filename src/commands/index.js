@@ -5,7 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, FOLDER_ANSWERS } = require('../lib/structure');
 const idx = require('../lib/index-section');
-const { publicIgnored } = require('../lib/git-ignore');
+const { publicIgnored, GIT_HELP } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
 const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
@@ -92,7 +92,8 @@ function run(opts) {
   const state = { gitNoted: false, unsure: [] }; // one git-unavailable note per run
   for (const n of names) indexFolder(aiDir, n, opts.templateAiDir, opts, state);
   if (state.unsure.length) {
-    log(`  README.md not updated in ${state.unsure.map((u) => `${u.name}/`).join(', ')}: private files could end up in it (${state.unsure[0].reason})`);
+    const what = state.unsure.length === names.length ? 'no README.md updated' : `README.md not updated in ${state.unsure.map((u) => `${u.name}/`).join(', ')}`;
+    log(`  ${what}: private files could end up in it (${state.unsure[0].reason}) — ${GIT_HELP}`);
     process.exitCode = 1;
   }
 }

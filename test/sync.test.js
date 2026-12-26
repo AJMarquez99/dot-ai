@@ -644,7 +644,10 @@ check('sync changes nothing through an .ai/ that is itself a link, and updates c
   fs.writeFileSync(path.join(real, '.ai', 'notes', 'README.md'), OLD_README);
   fs.writeFileSync(path.join(real, '.ai', 'data', 'README.md'), NEWER_README); // not this project's to refuse for
   const before = tree(real);
-  for (const [target, shown] of [[path.join(real, '.ai'), path.join(real, '.ai')], ['nowhere', 'nowhere']]) {
+  const other = path.join(fs.realpathSync(tmp()), 'other');
+  fs.mkdirSync(other);
+  const HERE = 'run dot-ai where the real folder is', TURN = 'make .ai the real folder and link the other place to it';
+  for (const [target, shown, say] of [[path.join(real, '.ai'), path.join(real, '.ai'), HERE], [other, other, TURN], ['nowhere', 'nowhere', TURN]]) {
     const dd = tmp();
     fs.symlinkSync(target, path.join(dd, '.ai'));
     fs.writeFileSync(path.join(dd, 'CLAUDE.md'), oldBlock);
@@ -652,7 +655,7 @@ check('sync changes nothing through an .ai/ that is itself a link, and updates c
     const r = syncAt(dd);
     for (const { status, stderr } of [dry, r]) {
       assert.strictEqual(status, 0, stderr);
-      assert.ok(stderr.includes(`\n  skip (link): .ai -> ${shown} \u2014 run dot-ai where the real folder is\n`), stderr);
+      assert.ok(stderr.includes(`\n  skip (link): .ai -> ${shown} \u2014 ${say}\n`), stderr);
     }
     assert.deepStrictEqual(tree(real), before);
     assert.ok(!exists(dd, 'nowhere'));

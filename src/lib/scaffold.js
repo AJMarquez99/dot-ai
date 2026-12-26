@@ -18,11 +18,16 @@ function linkTarget(aiDir) {
   return fs.readlinkSync(aiDir);
 }
 
+// What to do about an .ai/ that links to `target`. dot-ai only works on a folder named
+// .ai, so with another name there is no place to run it. install.sh says the same.
+const linkAdvice = (target, there) => (target.split(path.sep).pop() === '.ai' ? there
+  : 'make .ai the real folder and link the other place to it');
+
 // True, with a line that says so, if `aiDir` is a link and so left alone.
 function skipLinked(aiDir) {
   const target = linkTarget(aiDir);
   if (target === null) return false;
-  log(`  skip (link): ${path.relative(process.cwd(), aiDir)} -> ${target} — run dot-ai where the real folder is`);
+  log(`  skip (link): ${path.relative(process.cwd(), aiDir)} -> ${target} — ${linkAdvice(target, 'run dot-ai where the real folder is')}`);
   return true;
 }
 
@@ -61,4 +66,4 @@ function copyTree(srcDir, destDir, dry, createOnce = []) {
   return changes;
 }
 
-module.exports = { copyTree, isLink, linkTarget, skipLinked };
+module.exports = { copyTree, isLink, linkTarget, linkAdvice, skipLinked };

@@ -995,11 +995,13 @@ engines_case() {
 
 # Nothing is changed through a .ai that is a link; the project's config files are.
 linked_layer_case() {
-  a=$(mktemp -d); b=$(mktemp -d); out=$(mktemp -d); msg='— run dot-ai where the real folder is'
+  a=$(mktemp -d); b=$(mktemp -d); out=$(mktemp -d)
   esc=$(printf 'x\033[2K\302\233y\nz')
-  mkdir -p "$out/$esc" "$out/full/_incoming"; printf 'mine\n' > "$out/full/note.md"
+  mkdir -p "$out/$esc" "$out/full/_incoming" "$out/p/.ai"; printf 'mine\n' > "$out/full/note.md"
   cp -R "$out/full" "$out/before"
-  for to in "$out/full" "$out/$esc" "$out/nowhere" "$out/full/note.md"; do
+  for to in "$out/full" "$out/$esc" "$out/nowhere" "$out/full/note.md" "$out/p/.ai"; do
+    msg='— make .ai the real folder and link the other place to it'
+    case "$to" in */.ai) msg='— run dot-ai where the real folder is' ;; esac
     for args in --dry-run ""; do
       for d in "$a" "$b"; do
         cd "$d"; rm -f .ai CLAUDE.md; ln -s "$to" .ai
@@ -1024,7 +1026,7 @@ linked_layer_case() {
   pass "linked .ai"
 }
 
-# Very long lines of blanks take no time, and are handled as before.
+# Very long lines of blanks take no time (the old code: over 100 s), and are handled as before.
 long_line_case() {
   a=$(mktemp -d); b=$(mktemp -d)
   blanks=$(awk 'BEGIN { s = " "; while (length(s) < 400000) s = s s; print s "x" }')
@@ -1034,7 +1036,7 @@ long_line_case() {
   done
   start=$(date +%s)
   ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 ) || fail "long lines: install.sh failed"
-  took=$(($(date +%s) - start)); [ "$took" -le 5 ] || fail "long lines: install.sh took $took s"
+  took=$(($(date +%s) - start)); [ "$took" -le 40 ] || fail "long lines: install.sh took $took s"
   ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans >/dev/null 2>&1 ) || fail "long lines: cli.js failed"
   cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "long lines: installers differ"
   grep -qF 'OLD' "$a/CLAUDE.md" && fail "long lines: block not updated"

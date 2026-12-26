@@ -426,7 +426,7 @@ check('a linked .ai/ is read, but sync is only suggested for config files', () =
   fs.rmSync(path.join(real, '.ai', 'lessons'), { recursive: true });
   fs.symlinkSync(path.join(real, '.ai'), path.join(dd, '.ai'));
   const r = doctorErr(dd);
-  hasLine(r, '  ✗ missing folder: lessons/');
+  assert.ok(!/✗/.test(r.stderr), r.stderr); // nothing here could restore it
   hasLine(r, `  · .ai/ is a link to ${path.join(real, '.ai')} — it is only updated from there`);
   lacks(r, 'dot-ai sync');
   fs.copyFileSync(path.join(real, 'CLAUDE.md'), path.join(dd, 'CLAUDE.md'));
@@ -434,6 +434,16 @@ check('a linked .ai/ is read, but sync is only suggested for config files', () =
   hasLine(doctorErr(dd), "  · rules are out of date: CLAUDE.md — run 'dot-ai sync'");
   makeNewer(readmeOf(real, 'notes')); // sync here doesn't refuse for these either
   assert.strictEqual(inspect(dd).rules, 'old');
+});
+
+check('a linked .ai/ whose folder has another name says how to turn the link around', () => {
+  const real = project(), dd = tmp();
+  fs.renameSync(path.join(real, '.ai'), path.join(real, 'notes-ai'));
+  fs.rmSync(path.join(real, 'notes-ai', 'lessons'), { recursive: true });
+  fs.symlinkSync(path.join(real, 'notes-ai'), path.join(dd, '.ai'));
+  const r = doctorErr(dd);
+  hasLine(r, `  · .ai/ is a link to ${path.join(real, 'notes-ai')} — make .ai the real folder and link the other place to it`);
+  assert.ok(!/✗/.test(r.stderr), r.stderr);
 });
 
 // robustness

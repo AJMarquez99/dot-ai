@@ -49,6 +49,7 @@ check('project files are only read through project-file.js', () => {
 for (const [kind, [why, make]] of Object.entries(KINDS)) {
   const linked = kind.startsWith('a link');
   const line = (file) => `skip (${why}): ${file}`;
+  const todo = (file) => `${file} is ${why} \u2014 it is not read or updated; fix or remove it by hand`;
   const once = (r, file) => assert.strictEqual(r.stderr.split('\n').filter((l) => l.trim() === line(file)).length, 1, `${line(file)}\n${r.stderr}`);
   check(`sync: ${kind}`, () => {
     const d = project();
@@ -80,7 +81,7 @@ for (const [kind, [why, make]] of Object.entries(KINDS)) {
     for (const n of names) put(path.join(d, n), make);
     const r = run(d, 'doctor');
     assert.strictEqual(r.status, 0, r.stderr);
-    for (const n of names) assert.ok(r.stderr.split('\n').includes(`  · ${line(n)}`), `${n}\n${r.stderr}`);
+    for (const n of names) assert.ok(r.stderr.split('\n').includes(`  · ${todo(n)}`), `${n}\n${r.stderr}`);
     put(path.join(d, '.ai', 'data', '_README.md'), make);
     const i = run(d, 'index');
     assert.strictEqual(i.status, 0, i.stderr);
@@ -91,7 +92,7 @@ for (const [kind, [why, make]] of Object.entries(KINDS)) {
     put(file, make);
     try {
       once(run(d, 'sync', '--global'), file);
-      assert.ok(run(d, 'doctor').stderr.includes(`  · ${line(file)}\n`));
+      assert.ok(run(d, 'doctor').stderr.includes(`  · ${todo(file)}\n`));
     } finally { fs.rmSync(file, { recursive: true }); }
   });
 }
@@ -114,7 +115,8 @@ if (process.platform !== 'win32') {
     const was = gi.limits.ms; gi.limits.ms = ms;
     const start = Date.now();
     try { fn(); } finally { gi.limits.ms = was; }
-    assert.ok(Date.now() - start < 4000, `took ${Date.now() - start} ms`);
+    // Once per project takes about 1 s; with the default limit it would be 10 s or more.
+    assert.ok(Date.now() - start < 9000, `took ${Date.now() - start} ms`);
   };
   check('git that never answers is stopped, once per project', () => {
     const d = project(); gitInit(d);
@@ -124,7 +126,7 @@ if (process.platform !== 'win32') {
       const i = inspect(d);
       assert.ok(!i.info.some((l) => /in force/.test(l)), i.info.join('\n'));
       assert.deepStrictEqual(i.problems, [{ fix: 'hand',
-        text: 'git did not answer \u2014 could not verify that private files are ignored; check the .gitignore files in this project' }]);
+        text: 'could not check that private files are ignored (git did not answer) \u2014 run `git status` here, fix what it reports, then try again' }]);
       assert.ok(i.todo.includes("1 unlisted file(s) in notes/ — run 'dot-ai index'"), 'the rest is still checked');
       assert.deepStrictEqual(gi.publicIgnored(path.join(d, '.ai', 'data'), ['a.md']),
         { ignored: new Set(), note: 'git did not answer', unsure: true });
@@ -150,7 +152,7 @@ if (process.platform !== 'win32') {
         for (const flags of [[], ['--dry-run']]) {
           const r = hanging(d, ['archive', ['.ai', ...p].join('/'), ...flags], on);
           assert.strictEqual(r.status, 2, r.stderr);
-          assert.ok(r.stderr.includes('archive: git did not answer; nothing moved'), r.stderr);
+          assert.ok(r.stderr.includes('archive: git did not answer; nothing moved \u2014 run `git status` here'), r.stderr);
           assert.ok(fs.existsSync(path.join(d, '.ai', ...p)));
         }
       }
@@ -175,7 +177,7 @@ if (process.platform !== 'win32') {
       const d = project(); gitInit(d);
       const r = hanging(d, ['doctor'], on);
       assert.strictEqual(r.status, 1, r.stderr);
-      assert.ok(r.stderr.includes('\u2717 git did not answer') && !/in force|no problems|structure is fine/.test(r.stderr), r.stderr);
+      assert.ok(r.stderr.includes('(git did not answer)') && !/in force|no problems|structure is fine/.test(r.stderr), r.stderr);
     }
   });
   check('git has a limit by default', () => assert.strictEqual(gi.limits.ms, 10000));

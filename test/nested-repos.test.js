@@ -18,6 +18,7 @@ const SRC = path.join(__dirname, '..');
 const FILES = { templateAiDir: path.join(SRC, 'template', '.ai'), instructionsPath: path.join(SRC, 'agent-instructions.md') };
 const inspect = (cwd) => doctorCmd.inspect({ cwd, ...FILES });
 const project = () => { const d = tmp(); scaffold(d); return d; };
+const HELP = '\u2014 run `git status` here, fix what it reports, then try again';
 const POSIX = process.platform !== 'win32';
 
 // Three ways another repo can sit in .ai/<name>: git answers for none of the paths in
@@ -99,7 +100,7 @@ for (const [kind, [breakIt, env, reason]] of Object.entries(FAILING)) {
     for (const flags of [[], ['--dry-run']]) {
       const r = run(d, 'archive', '.ai/plans/_p.md', ...flags);
       assert.strictEqual(r.status, 2, r.stderr);
-      assert.ok(oneLine(r.stderr) && r.stderr.trim().split('\n').length === 1 && r.stderr.includes('nothing moved'), r.stderr);
+      assert.ok(oneLine(r.stderr) && r.stderr.trim().split('\n').length === 1 && r.stderr.includes('nothing moved') && r.stderr.endsWith(`${HELP}\n`), r.stderr);
     }
     assert.ok(fs.existsSync(path.join(d, '.ai', 'plans', '_p.md')));
     assert.strictEqual(run(d, 'archive', '.ai/plans/open.md').status, 0);
@@ -110,13 +111,14 @@ for (const [kind, [breakIt, env, reason]] of Object.entries(FAILING)) {
     const file = path.join(d, '.ai', 'data', 'README.md'), before = fs.readFileSync(file, 'utf8');
     const r = run(d, 'index', '--private');
     assert.strictEqual(r.status, 1, r.stderr);
-    assert.ok(oneLine(r.stderr), r.stderr);
+    assert.ok(oneLine(r.stderr) && r.stderr.includes('no README.md updated: ') && r.stderr.endsWith(`${HELP}\n`), r.stderr);
     assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
     assert.ok(fs.readFileSync(path.join(d, '.ai', 'data', '_README.md'), 'utf8').includes('_b.md'));
   });
   check(`${kind}: doctor reports a problem`, () => {
     const r = run(broken(), 'doctor');
     assert.strictEqual(r.status, 1, r.stderr);
+    for (const l of r.stderr.split('\n').filter((x) => x.includes('\u2717'))) assert.ok(l.endsWith(HELP), l);
     assert.ok(/\u2717 could not check/.test(r.stderr) && reason.test(r.stderr) && !/in force \(git|no problems|structure is fine|inert/.test(r.stderr), r.stderr);
   });
 }
@@ -233,5 +235,66 @@ check('archive: a repo in .ai/ of a project without git changes nothing', () => 
   fs.writeFileSync(path.join(d, '.ai', 'ext', '_x.md'), 'x');
   assert.strictEqual(cli(d, 'archive', '.ai/ext/_x.md').status, 0);
 });
+// The _ paths that are there, not only made-up names.
+const ruleCase = (name, rules, files, named, unnamed = []) => check(`doctor names _ paths git doesn't ignore: ${name}`, () => {
+  const d = project(); gitInit(d);
+  for (const [f, text] of Object.entries({ ...files, ...rules })) {
+    fs.mkdirSync(path.dirname(path.join(d, '.ai', f)), { recursive: true });
+    fs.writeFileSync(path.join(d, '.ai', f), text);
+  }
+  const r = cli(d, 'doctor');
+  if (!named.length) { assert.strictEqual(r.status, 0, r.stderr); assert.ok(/verified in force/.test(r.stderr), r.stderr); return; }
+  assert.strictEqual(r.status, 1, r.stderr);
+  const l = r.stderr.split('\n').find((x) => x.includes('\u2717 git does not ignore '));
+  assert.ok(l, r.stderr);
+  for (const n of named) assert.ok(l.includes(n), `${n}\n${l}`);
+  for (const n of unnamed) assert.ok(!l.includes(n), `${n}\n${l}`);
+  assert.ok(!/verified in force|rm --cached/.test(r.stderr) && /remove the line .*!/i.test(r.stderr), r.stderr);
+});
+ruleCase('a rule in a deeper folder', { 'notes/a/b/.gitignore': '!_*\n' }, { 'notes/a/b/_s.md': 'x', 'notes/a/_t.md': 'x' }, ['notes/a/b/_s.md'], ['_t.md']);
+ruleCase('a rule for one name', { 'notes/.gitignore': '!_secret.md\n' }, { 'notes/_secret.md': 'x', 'notes/_b.md': 'x' }, ['notes/_secret.md'], ['_b.md']);
+ruleCase('a rule for one folder', { 'notes/.gitignore': '!_drafts/\n' }, { 'notes/_drafts/_x/a.md': 'x' }, ['notes/_drafts'], ['_x']);
+ruleCase('the probe name ignored again', { 'notes/.gitignore': '!_*\n_dot-ai-doctor-probe.md\n' }, { 'notes/_s.md': 'x' }, ['notes/_s.md']);
+ruleCase('directly in .ai/, with an odd name', {}, { '.gitignore': '_*\n!_o*\n', '_o:d d.md': 'x' }, ['_o:d d.md']);
+ruleCase('none', {}, { 'notes/a/_s.md': 'x', '_x/_y/a.md': 'x', '_incoming/_f.csv': 'x' }, []);
+ruleCase('many', { 'notes/.gitignore': '!_*\n' }, Object.fromEntries([...'abcdefgh'].map((c) => [`notes/_${c}.md`, 'x'])), ['notes/_a.md', 'notes/_e.md', '3 more'], ['_f.md']);
+check('doctor leaves links and other repos out when it looks for _ paths', () => {
+  const d = project(); gitInit(d);
+  const out = tmp();
+  fs.writeFileSync(path.join(out, '_s.md'), 'x'); fs.writeFileSync(path.join(out, '.gitignore'), '!_*\n');
+  fs.symlinkSync(out, path.join(d, '.ai', 'notes', 'linked'));
+  for (const kind of Object.keys(NESTED)) {
+    const at = `.ai/data/${kind.replace(/\W/g, '')}`;
+    NESTED[kind](d, at, upstream());
+    fs.writeFileSync(path.join(d, at, '_s.md'), 'x'); fs.writeFileSync(path.join(d, at, '.gitignore'), '!_*\n');
+  }
+  const r = cli(d, 'doctor');
+  assert.ok(r.status === 0 && /verified in force/.test(r.stderr), r.stderr);
+});
+check('doctor says when it did not look at everything', () => {
+  const { limits } = doctorCmd, was = limits.entries, d = project(); gitInit(d);
+  limits.entries = 20;
+  let i;
+  try { i = inspect(d); } finally { limits.entries = was; }
+  assert.ok(!i.info.some((l) => /in force/.test(l)) && i.info.some((l) => /_\* rule checked in part: .* 20 /.test(l)), i.info.join('\n'));
+  assert.ok(limits.entries >= 10000);
+});
+check('archive: a repo in archive/ is not asked in place of the project', () => {
+  const plant = (d) => {
+    gitInit(path.join(d, '.ai', 'archive'));
+    fs.writeFileSync(path.join(d, '.ai', 'archive', '.gitignore'), '_*\n');
+  };
+  for (const [kind, breakIt, status] of [
+    ['corrupt index', FAILING['a corrupt index'][0], 2], ['sound', () => {}, 0],
+    ['no rule', (d) => fs.writeFileSync(path.join(d, '.ai', '.gitignore'), ''), 0], // committable before as well
+  ]) {
+    const d = project(); gitInit(d); plant(d); breakIt(d);
+    fs.writeFileSync(path.join(d, '.ai', 'plans', '_p.md'), 'x');
+    const r = cli(d, 'archive', '.ai/plans/_p.md');
+    assert.strictEqual(r.status, status, kind + r.stderr);
+    assert.strictEqual(fs.existsSync(path.join(d, '.ai', 'plans', '_p.md')), status === 2);
+  }
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nNESTED REPOS OK');
 process.exit(failures ? 1 : 0);
