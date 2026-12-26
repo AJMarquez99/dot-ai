@@ -41,12 +41,23 @@ function ask(question, input = process.stdin, output = process.stderr) {
   });
 }
 
-// "add 2, update CLAUDE.md, 13 folder READMEs, remove oldfolder/"
-function describe(changes) {
+// A config file's name, with its real path if it is a link to outside the project.
+function configName(file, dir) {
+  const name = path.basename(file);
+  let target, root;
+  try { target = fs.realpathSync(file); root = fs.realpathSync(dir); } catch { return name; }
+  return target.startsWith(root + path.sep) ? name : `${name} -> ${target}`;
+}
+
+// "add 2, update CLAUDE.md, 13 folder READMEs, remove oldfolder/". dir is the
+// project's folder; the global config has none.
+function describe({ changes, dir }) {
   const names = (kind) => changes.filter((c) => c.kind === kind).map((c) => path.basename(c.path));
   const added = names('add').length;
-  const readmes = names('update').filter((n) => n === 'README.md').length;
-  const updated = names('update').filter((n) => n !== 'README.md');
+  const updates = changes.filter((c) => c.kind === 'update').map((c) => c.path);
+  const configs = updates.filter((f) => path.basename(f) !== 'README.md');
+  const readmes = updates.length - configs.length;
+  const updated = configs.map((f) => (dir ? configName(f, dir) : path.basename(f)));
   if (readmes) updated.push(`${readmes} folder README${readmes === 1 ? '' : 's'}`);
   const removed = names('remove').map((n) => `${n}/`);
   return [
@@ -98,6 +109,7 @@ async function sync(opts) {
 
   const targets = found.projects.map((dir) => ({
     name: nameOf(cwd, dir),
+    dir,
     run: (dryRun) => {
       // It may have gone since it was found, and sync would scaffold it again.
       if (layerState(dir) !== 'project') throw new Error('its .ai/ is gone or was replaced');
@@ -112,7 +124,7 @@ async function sync(opts) {
   say(`${found.projects.length} project(s) found, ${found.skipped.length} skipped`);
   const preview = dropRepeats(targets.map((t) => attempt(t, true)));
   for (const o of preview) {
-    sayOutcome(o, describe(o.changes));
+    sayOutcome(o, describe(o));
     const shown = o.lines.filter((l) => l.startsWith(dry ? '  ' : '  warning:'));
     for (const l of shown) say(`  ${shorten(cwd, l)}`);
   }

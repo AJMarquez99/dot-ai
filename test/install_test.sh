@@ -734,6 +734,63 @@ incoming_ignored_case() {
   pass "$name (incoming ignored)"
 }
 
+# What a symlink directly under .ai/ (or a folder's README.md) points at is never
+# written to. Sets up four such links in the current folder, with targets in $1.
+plant_links() {
+  mkdir -p .ai/context .ai/notes .ai/mine "$1/folder"
+  printf 'keep\n' > "$1/folder/a.md"
+  printf 'keep\n' > .ai/mine/a.md
+  printf '<!-- BEGIN .ai-folder -->\nOLD\n<!-- END .ai-folder -->\n' > "$1/readme.md"
+  ln -s "$1/folder" .ai/knowledge        # outside the project
+  ln -s mine .ai/audits                  # inside it
+  ln -s "$1/readme.md" .ai/notes/README.md
+  ln -s "$1/nowhere" .ai/README.md       # dangling
+  ln -s "$1/nowhere2" .ai/.gitignore
+  ln -s "$1/nowhere3" .ai/context/.gitignore
+}
+
+links_case() {
+  name="$1"; shift
+  runner="$1"; shift
+  work=$(mktemp -d); out=$(mktemp -d); cd "$work"
+  plant_links "$out"
+  cp -R "$out" "$work/before"; cp -R .ai/mine "$work/mine-before"
+  for args in "--no-md --dry-run" "--no-md"; do
+    # shellcheck disable=SC2086
+    log=$($runner $args 2>&1) || fail "$name: linked folders: exited non-zero"
+    for l in .ai/knowledge .ai/audits .ai/notes/README.md .ai/README.md; do
+      [ "$(printf '%s\n' "$log" | grep -F " $l" | grep -vF "$l/")" = "  skip (link): $l" ] || fail "$name: $l: not exactly one link line"
+      printf '%s\n' "$log" | grep -F "$l/" && fail "$name: $l: per-file lines shown"
+    done
+    for l in .ai/.gitignore .ai/context/.gitignore; do
+      printf '%s\n' "$log" | grep -qxF "  skip (exists): $l" || fail "$name: dangling $l not skipped"
+    done
+    diff -r "$work/before" "$out" || fail "$name: wrote outside the project"
+    diff -r "$work/mine-before" .ai/mine || fail "$name: wrote into a linked folder"
+  done
+  [ -f .ai/plans/README.md ] || fail "$name: other folders not scaffolded"
+  cd /; rm -rf "$work" "$out"
+  pass "$name (links under .ai/)"
+}
+
+links_parity_case() {
+  a=$(mktemp -d); b=$(mktemp -d); out=$(mktemp -d)
+  cd "$a"; plant_links "$out"
+  cd "$b"; plant_links "$out" 2>/dev/null
+  for args in "--no-md --dry-run" "--no-md"; do
+    cd "$a"
+    # shellcheck disable=SC2086
+    sh "$REPO_ROOT/install.sh" $args 2>&1 | sort > "$out/sh.log"
+    cd "$b"
+    # shellcheck disable=SC2086
+    node "$REPO_ROOT/bin/cli.js" $args 2>&1 | sort > "$out/js.log"
+    cmp "$out/sh.log" "$out/js.log" || fail "links parity: output differs ($args)"
+  done
+  diff -r "$a/.ai/plans" "$b/.ai/plans" || fail "links parity: trees differ"
+  cd /; rm -rf "$a" "$b" "$out"
+  pass "links parity"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -810,4 +867,7 @@ incoming_dryrun_case "install.sh" "sh $REPO_ROOT/install.sh"
 incoming_dryrun_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 incoming_ignored_case "install.sh" "sh $REPO_ROOT/install.sh"
 incoming_ignored_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+links_case "install.sh" "sh $REPO_ROOT/install.sh"
+links_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+links_parity_case
 printf 'ALL PASS\n'

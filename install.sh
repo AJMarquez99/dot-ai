@@ -100,6 +100,7 @@ log "Installing .ai/ scaffold…"
 # _incoming/ is create-once: decide before the loop (the first copied file would
 # otherwise block the second). -L catches a dangling symlink.
 SKIP_INCOMING=0
+last_link=""
 if [ -e .ai/_incoming ] || [ -L .ai/_incoming ]; then
   SKIP_INCOMING=1
   log "  skip (exists): .ai/_incoming"
@@ -115,7 +116,22 @@ fi
   case "$disp" in
     .ai/_incoming/*) if [ "$SKIP_INCOMING" -eq 1 ]; then continue; fi ;;
   esac
-  if [ -e "$dest" ]; then
+  # A link inside .ai/ can point anywhere, also in a project somebody else made:
+  # nothing is ever written through one (cli.js: isLink in scaffold.js). A linked
+  # folder is logged once; find lists a folder's files together.
+  case "$disp" in
+    .ai/*/*)
+      folder="${disp#.ai/}"; folder=".ai/${folder%%/*}"
+      if [ -L "$folder" ]; then
+        [ "$folder" = "$last_link" ] || log "  skip (link): $folder"
+        last_link="$folder"
+        continue
+      fi ;;
+  esac
+  case "$disp" in
+    */README.md) if [ -L "$dest" ]; then log "  skip (link): $disp"; continue; fi ;;
+  esac
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
     log "  skip (exists): $disp"
   elif [ "$DRY" -eq 1 ]; then
     log "  would add: $disp"

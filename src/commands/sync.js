@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { copyTree } = require('../lib/scaffold');
+const { copyTree, isLink } = require('../lib/scaffold');
 const { log } = require('../lib/log');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
@@ -23,7 +23,7 @@ function readableReadme(dir) {
 }
 
 // Remove non-manifest, non-_ folders that the template no longer defines and that
-// contain no user content. Never touches canonical or _-prefixed folders.
+// contain no user content. Never touches canonical, _-prefixed or linked folders.
 // Returns a 'remove' change per folder removed (dry: that would be).
 function pruneStaleFolders(aiDir, dry) {
   const changes = [];
@@ -33,7 +33,7 @@ function pruneStaleFolders(aiDir, dry) {
     if (name.startsWith('_')) continue;          // user-owned; before stat (may be a dangling link)
     let st;
     try { st = fs.statSync(full); } catch { continue; } // dangling link, unreadable
-    if (!st.isDirectory()) continue;
+    if (!st.isDirectory() || isLink(full)) continue;
     if (isCanonical(name)) continue;             // template-defined
     if (!onlyScaffoldFiles(full)) continue;      // has user content
     if (!readableReadme(full)) continue;
@@ -68,12 +68,16 @@ function folderTemplates(templateAiDir) {
     .filter((tpl) => fs.existsSync(tpl));
 }
 
+// A linked folder, or a linked README in it, is the user's: see isLink.
+const isLinked = (readme) => isLink(path.dirname(readme)) || isLink(readme);
+
 // The shipped folder READMEs that sync manages, each with the project file it applies to.
 function folderReadmes(templateAiDir, aiDir) {
   const out = [];
   for (const tpl of folderTemplates(templateAiDir)) {
     const folder = path.basename(path.dirname(tpl));
     const readme = path.join(aiDir, folder, 'README.md');
+    if (isLinked(readme)) continue;
     if (folder === INCOMING && !isManagedIncoming(readme)) continue;
     out.push({ folder, tpl, readme });
   }
@@ -99,6 +103,7 @@ function unshippedReadmes(templateAiDir, aiDir) {
   return names
     .filter((name) => !name.startsWith('_') && !fs.existsSync(path.join(templateAiDir, name)))
     .map((name) => path.join(aiDir, name, 'README.md'))
+    .filter((readme) => !isLinked(readme))
     .filter((readme) => { try { return fs.statSync(readme).isFile(); } catch { return false; } });
 }
 

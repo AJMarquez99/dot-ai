@@ -502,5 +502,56 @@ check('inject reports what it did, or would do', () => {
   assert.strictEqual(fs.readFileSync(f, 'utf8'), newerBlock);
 });
 
+// A link directly under .ai/, or a folder's README.md that is one, belongs to the
+// user: a cloned project could point it anywhere.
+d = tmp();
+runSync(d);
+const OLD_README = '<!-- BEGIN .ai-folder -->\nOLD\n<!-- END .ai-folder -->\nmine\n';
+const NEWER_README = OLD_README.replace('OLD', '<!-- .ai-version 9.0.0 -->');
+const incomingMarker = '<!-- dot-ai:_incoming -->\n';
+const LINKED = {
+  'a folder to outside': (dd, out) => { fs.writeFileSync(path.join(out, 'README.md'), OLD_README); return ['knowledge', out]; },
+  'a folder with newer rules': (dd, out) => { fs.writeFileSync(path.join(out, 'README.md'), NEWER_README); return ['knowledge', out]; },
+  'an empty folder': (dd, out) => ['context', out],
+  'a folder inside the project': (dd, out) => {
+    fs.rmdirSync(out); fs.mkdirSync(path.join(dd, 'docs')); fs.symlinkSync(path.join(dd, 'docs'), out);
+    fs.writeFileSync(path.join(dd, 'docs', 'README.md'), OLD_README); return ['notes', '../docs'];
+  },
+  'a README': (dd, out) => { fs.writeFileSync(path.join(out, 'r.md'), OLD_README); return ['data/README.md', path.join(out, 'r.md')]; },
+  'a dangling README': (dd, out) => ['data/README.md', path.join(out, 'nowhere')],
+  'a dangling folder': (dd, out) => ['plans', path.join(out, 'nowhere')],
+  'an unshipped folder': (dd, out) => { fs.writeFileSync(path.join(out, 'README.md'), '# x\n'); return ['oldfolder', out, true]; },
+  '_incoming/': (dd, out) => { fs.writeFileSync(path.join(out, 'README.md'), incomingMarker + OLD_README); return ['_incoming', out, true]; },
+  'the _incoming/ README': (dd, out) => { fs.writeFileSync(path.join(out, 'r.md'), incomingMarker + OLD_README); return ['_incoming/README.md', path.join(out, 'r.md'), true]; },
+};
+for (const [name, plant] of Object.entries(LINKED)) {
+  check(`sync never writes through a link: ${name}`, () => {
+    const dd = fs.realpathSync(tmp()), out = fs.realpathSync(tmp());
+    fs.cpSync(d, dd, { recursive: true });
+    const [rel, target, silent] = plant(dd, out);
+    const link = path.join(dd, '.ai', rel);
+    fs.rmSync(link, { recursive: true, force: true });
+    fs.symlinkSync(target, link);
+    const contents = () => [out, path.join(dd, 'docs')].filter((p) => fs.existsSync(p))
+      .map((p) => fs.readdirSync(p).map((f) => [f, fs.readFileSync(path.join(p, f), 'utf8')]));
+    const before = contents();
+    for (const args of [['--dry-run'], []]) {
+      const r = syncAt(dd, args);
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.deepStrictEqual(contents(), before);
+      assert.strictEqual(fs.readlinkSync(link), target);
+      const lines = r.stderr.split('\n').filter((l) => l.includes(`.ai/${rel}`));
+      if (!silent) assert.deepStrictEqual(lines, [`  skip (link): .ai/${rel}`]);
+      assert.ok(!/would|updated|removed|add:/.test(r.stderr), r.stderr);
+    }
+  });
+}
+check('sync still works in an .ai/ that is itself a link', () => {
+  const dd = tmp(), out = tmp();
+  fs.symlinkSync(out, path.join(dd, '.ai'));
+  assert.strictEqual(syncAt(dd).status, 0);
+  assert.ok(exists(out, 'knowledge', 'README.md'));
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nSYNC OK');
 process.exit(failures ? 1 : 0);

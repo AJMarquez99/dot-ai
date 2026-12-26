@@ -316,6 +316,33 @@ async function syncTests() {
     assert.strictEqual(res.lines.pop(), `Updated 1, unchanged 1, failed 0. ${DONE}`);
   });
 
+  await check('a linked config file outside the project is shown with its real path', async () => {
+    const d = tmp(), away = tmp();
+    for (const p of ['a', 'b', 'c']) current(path.join(d, p));
+    write(path.join(d, 'shared.md'), BLOCK('OLD'));
+    write(path.join(away, 'x.md'), BLOCK('OLD'));
+    write(path.join(d, 'c', 'real.md'), BLOCK('OLD'));
+    fs.symlinkSync('../shared.md', path.join(d, 'a', 'CLAUDE.md'));
+    fs.symlinkSync(path.join(away, 'x.md'), path.join(d, 'b', 'AGENTS.md'));
+    fs.symlinkSync('real.md', path.join(d, 'c', 'CLAUDE.md'));
+    const res = await sync(d);
+    assert.deepStrictEqual(res.lines.slice(1, 4), ['  a: update CLAUDE.md -> shared.md',
+      `  b: update AGENTS.md -> ${away}/x.md`, '  c: update CLAUDE.md']);
+  });
+
+  await check('linked folders are left alone', async () => {
+    const d = tmp(), away = tmp();
+    write(path.join(away, 'README.md'), '<!-- BEGIN .ai-folder -->\nOLD\n<!-- END .ai-folder -->\n');
+    const link = path.join(current(path.join(d, 'a')), '.ai', 'knowledge');
+    fs.rmSync(link, { recursive: true });
+    fs.symlinkSync(away, link);
+    const before = snapshot(away);
+    const res = await sync(d, { yes: true });
+    assert.ok(res.lines.includes('  a: unchanged'), res.err);
+    assert.strictEqual(snapshot(away), before);
+    assert.deepStrictEqual((await doctor(d)).lines[0], '  a: ok');
+  });
+
   await check('warnings about a file left alone are shown', async () => {
     const d = tmp();
     write(path.join(current(path.join(d, 'app')), 'CLAUDE.md'), '<!-- BEGIN .ai-convention -->\nno end\n');

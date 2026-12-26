@@ -5,6 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, isCanonical } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
+const { isLink } = require('../lib/scaffold');
 const { plansOnly } = require('../lib/projects');
 const idx = require('../lib/index-section');
 const markers = require('../lib/markers');
@@ -33,12 +34,17 @@ function diagnose(aiDir) {
   const problems = [];
   const has = (p) => fs.existsSync(path.join(aiDir, p));
 
+  // sync never writes through a link, so it can't restore what a broken one should be.
+  const missing = (p, text) => (isLink(path.join(aiDir, p))
+    ? hand(`broken link: .ai/${p} — fix or remove it by hand`) : sync(text));
+  const linked = (folder) => isLink(path.join(aiDir, folder)); // sync adds nothing in it
+
   // 1. Missing canonical folders.
-  for (const f of FOLDERS) if (!has(f)) problems.push(sync(`missing folder: ${f}/`));
+  for (const f of FOLDERS) if (!has(f)) problems.push(missing(f, `missing folder: ${f}/`));
 
   // 2. .gitignore + its _* local-prefix rule.
   if (!has('.gitignore')) {
-    problems.push(sync('missing .ai/.gitignore'));
+    problems.push(missing('.gitignore', 'missing .ai/.gitignore'));
   } else {
     const text = readText(path.join(aiDir, '.gitignore'));
     if (text !== null && !text.split(/\r?\n/).some((l) => l.trim() === '_*')) {
@@ -47,13 +53,13 @@ function diagnose(aiDir) {
   }
 
   // 3. context/ contents should be gitignored.
-  if (has('context') && !has(path.join('context', '.gitignore'))) {
-    problems.push(sync('context/ has no .gitignore (its contents should be ignored)'));
+  if (has('context') && !linked('context') && !has('context/.gitignore')) {
+    problems.push(missing('context/.gitignore', 'context/ has no .gitignore (its contents should be ignored)'));
   }
 
   // 4. Missing per-folder READMEs.
   for (const f of FOLDERS) {
-    if (has(f) && !has(path.join(f, 'README.md'))) problems.push(sync(`missing README: ${f}/README.md`));
+    if (has(f) && !linked(f) && !has(`${f}/README.md`)) problems.push(missing(`${f}/README.md`, `missing README: ${f}/README.md`));
   }
 
   // 5. Stale non-canonical folders (sync-removable candidates).
@@ -61,7 +67,7 @@ function diagnose(aiDir) {
     const full = path.join(aiDir, name);
     let isDir = false;
     try { isDir = fs.statSync(full).isDirectory(); } catch { /* dangling symlink */ }
-    if (!isDir) continue;
+    if (!isDir || linked(name)) continue;
     if (name.startsWith('_') || isCanonical(name) || name === '.ai') continue;
     let removable = false;
     try { removable = onlyScaffoldFiles(full) && readableReadme(full); } catch { /* unreadable */ }

@@ -356,5 +356,36 @@ fs.rmSync(incomingDir(d), { recursive: true, force: true });
 fs.symlinkSync(path.join(d, 'nowhere'), incomingDir(d));
 check('_incoming as a dangling symlink is silent', () => quiet(d));
 
+// sync adds nothing through a link, so doctor must not ask for it.
+const linkTo = (dd, rel, target) => {
+  fs.rmSync(path.join(dd, '.ai', rel), { recursive: true, force: true });
+  fs.symlinkSync(target, path.join(dd, '.ai', rel));
+};
+d = tmp(); scaffold(d);
+linkTo(d, 'context', tmp());
+linkTo(d, 'notes', tmp());
+const oldRules = tmp();
+fs.writeFileSync(path.join(oldRules, 'README.md'), '<!-- BEGIN .ai-folder -->\nOLD\n<!-- END .ai-folder -->\n\n## Index\n');
+linkTo(d, 'data', oldRules);
+const staleTarget = tmp();
+fs.writeFileSync(path.join(staleTarget, 'README.md'), '# x\n');
+fs.symlinkSync(staleTarget, path.join(d, '.ai', 'oldfolder'));
+check('linked folders: no missing files, old rules or stale folder reported', () => {
+  const r = doctorErr(d);
+  assert.ok(r.ok, r.stderr);
+  assert.ok(!/missing|out of date|stale/.test(r.stderr), r.stderr);
+});
+
+d = tmp(); scaffold(d);
+for (const rel of ['plans', 'data/README.md', '.gitignore', 'context/.gitignore']) linkTo(d, rel, 'nowhere');
+check('dangling links are to be fixed by hand, not by sync', () => {
+  const r = doctorErr(d);
+  assert.ok(!r.ok);
+  for (const rel of ['plans', 'data/README.md', '.gitignore', 'context/.gitignore']) {
+    assert.ok(r.stderr.includes(`broken link: .ai/${rel} — fix or remove it by hand`), `${rel}\n${r.stderr}`);
+  }
+  assert.ok(!/missing|dot-ai sync/.test(r.stderr), r.stderr);
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nDOCTOR OK');
 process.exit(failures ? 1 : 0);

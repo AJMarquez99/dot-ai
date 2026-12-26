@@ -3,10 +3,17 @@ const fs = require('fs');
 const path = require('path');
 const { log } = require('./log');
 
+// A link inside .ai/ can point anywhere, also in a project somebody else made, so
+// nothing is ever written through one. install.sh follows the same rules.
+function isLink(p) {
+  try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; }
+}
+
 // Recursively copy a template tree into a destination, never clobbering existing
 // files. npm renames any shipped `.gitignore` to `.npmignore`, so the template
 // ships ignore files as `gitignore` (no dot); restore the dot here.
 // A top-level name in `createOnce` is skipped whole if anything is already there.
+// A linked folder or README.md is skipped whole.
 // Returns an 'add' change per file copied (dry: that would be).
 function copyTree(srcDir, destDir, dry, createOnce = []) {
   const changes = [];
@@ -17,10 +24,12 @@ function copyTree(srcDir, destDir, dry, createOnce = []) {
     // lstat, so a dangling symlink counts as existing.
     if (createOnce.includes(entry.name) && fs.lstatSync(d, { throwIfNoEntry: false })) {
       log(`  skip (exists): ${path.relative(process.cwd(), d)}`);
+    } else if ((entry.isDirectory() || entry.name === 'README.md') && isLink(d)) {
+      log(`  skip (link): ${path.relative(process.cwd(), d)}`);
     } else if (entry.isDirectory()) {
       if (!dry) fs.mkdirSync(d, { recursive: true });
       changes.push(...copyTree(s, d, dry));
-    } else if (fs.existsSync(d)) {
+    } else if (fs.existsSync(d) || isLink(d)) {
       log(`  skip (exists): ${path.relative(process.cwd(), d)}`);
     } else if (dry) {
       changes.push({ kind: 'add', path: d });
@@ -35,4 +44,4 @@ function copyTree(srcDir, destDir, dry, createOnce = []) {
   return changes;
 }
 
-module.exports = { copyTree };
+module.exports = { copyTree, isLink };
