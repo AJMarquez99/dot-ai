@@ -194,6 +194,21 @@ codex_target() {
 BOM=$(printf '\357\273\277')
 block_ok() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '{l=$0; sub(/\r$/,"",l); if (NR==1 && index(l,bom)==1) l=substr(l,4); gsub(/^[ \t]+|[ \t]+$/,"",l)} l==b {if(inb){bad=1; exit} inb=1; next} l==e {if(!inb){bad=1; exit} inb=0; n++} END{if (bad||inb||n==0) exit 1; print n}' "$1"; }
 
+# Print $1's rules version if it is newer than $2's (the shipped block): the highest
+# exact `<!-- .ai-version x.y.z -->` line inside each file's blocks, compared as
+# numbers. Only for files block_ok accepts. Mirrors version-line.js.
+newer_rules() { LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bom="$BOM" '
+  function gt(x, y,   p, q, i) { split(x,p,"."); split(y,q,"."); for (i=1;i<=3;i++) if (p[i]+0 != q[i]+0) return p[i]+0 > q[i]+0; return 0 }
+  FNR==1 {f++; inb=0}
+  {l=$0; sub(/\r$/,"",l); if (FNR==1 && index(l,bom)==1) l=substr(l,4); gsub(/^[ \t]+|[ \t]+$/,"",l)}
+  l==b {inb=1; next}
+  l==e {inb=0; next}
+  inb && l ~ /^<!-- \.ai-version [0-9]+\.[0-9]+\.[0-9]+ -->$/ {
+    sub(/^<!-- \.ai-version /,"",l); sub(/ -->$/,"",l); if (!(f in v) || gt(l,v[f])) v[f]=l
+  }
+  END { if ((1 in v) && (!(2 in v) || gt(v[1],v[2]))) print v[1] }
+' "$1" "$2"; }
+
 # 2) Inject the block into a single file (append, or replace existing block).
 # The block is read from a file via awk getline — BSD/macOS awk rejects multi-line
 # values passed with -v, and getline also handles a block that isn't at EOF.
@@ -209,6 +224,12 @@ inject() {
     fi
     if [ "$nblocks" -gt 1 ]; then
       log "  warning: $nblocks convention blocks in $target — remove the extras by hand"
+    fi
+    newer=$(newer_rules "$target" "$bf")
+    if [ -n "$newer" ]; then
+      rm -f "$bf"
+      log "  skip: $target has newer rules ($newer) — upgrade dot-ai"
+      return 0
     fi
     tmp=$(mktemp)
     LC_ALL=C awk -v b="$BEGIN" -v e="$END" -v bf="$bf" -v bom="$BOM" '

@@ -76,4 +76,4 @@ function extractBlock(text, begin, end) {
   return null;
 }
 
-module.exports = { BOM, scanBlocks, replaceBlocks, extractBlock };
+module.exports = { BOM, records, norm, scanBlocks, replaceBlocks, extractBlock };

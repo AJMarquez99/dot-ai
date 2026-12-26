@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const markers = require('./markers');
+const { newerThan } = require('./version-line');
 
 const BEGIN = '<!-- BEGIN .ai-convention -->';
 const END = '<!-- END .ai-convention -->';
@@ -17,26 +18,30 @@ function buildBlock(instructionsText) {
 }
 
 // Replace every BEGIN/END pair via the shared line-based state machine (markers.js), which install.sh mirrors in awk — never a regex against raw text, so the two runners can't diverge on where a line boundary falls.
+// Returns 'updated' | 'unchanged' | 'appended' | 'malformed' | 'newer'; a dry run returns what would happen.
 function inject(target, block, dry) {
   const cur = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null;
   if (cur !== null && cur.includes(BEGIN)) {
     const r = markers.replaceBlocks(cur, BEGIN, END, block);
     if (r.status !== 'ok') {
       console.error(`  warning: ${target} has an incomplete or malformed convention block — not modified`);
-      return;
+      return 'malformed';
     }
     if (r.blocks > 1) console.error(`  warning: ${r.blocks} convention blocks in ${target} — remove the extras by hand`);
-    if (r.text === cur) { console.error(`  unchanged: ${target}`); return; }
-    if (dry) { console.error(`  would inject convention block -> ${target}`); return; }
+    const newer = newerThan(cur, block, BEGIN, END);
+    if (newer) { console.error(`  skip: ${target} has newer rules (${newer}) — upgrade dot-ai`); return 'newer'; }
+    if (r.text === cur) { console.error(`  unchanged: ${target}`); return 'unchanged'; }
+    if (dry) { console.error(`  would inject convention block -> ${target}`); return 'updated'; }
     fs.writeFileSync(target, r.text);
     console.error(`  updated block in: ${target}`);
-    return;
+    return 'updated';
   }
-  if (dry) { console.error(`  would inject convention block -> ${target}`); return; }
+  if (dry) { console.error(`  would inject convention block -> ${target}`); return 'appended'; }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   if (cur !== null) fs.writeFileSync(target, cur.replace(/\n?$/, '\n') + '\n' + block + '\n');
   else fs.writeFileSync(target, block + '\n');
   console.error(`  appended block to: ${target}`);
+  return 'appended';
 }
 
 function globalConfigFile(tool) {

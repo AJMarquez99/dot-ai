@@ -303,5 +303,137 @@ check('sync treats an _incoming/README.md directory as unmanaged and carries on'
   assert.ok(fs.statSync(incoming(d, 'README.md')).isDirectory());
 });
 
+// No downgrades: rules newer than the shipped ones are never replaced.
+const newerBlock = '# mine\n<!-- BEGIN .ai-convention -->\n<!-- .ai-version 9.0.0 -->\nNEWER\n<!-- END .ai-convention -->\n';
+const oldBlock = '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n';
+// Every path under dir with its content (null for a folder).
+function tree(dir, rel = '') {
+  return fs.readdirSync(path.join(dir, rel), { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .flatMap((e) => {
+      const p = path.join(rel, e.name);
+      return e.isDirectory() ? [[p, null], ...tree(dir, p)] : [[p, fs.readFileSync(path.join(dir, p), 'utf8')]];
+    });
+}
+const syncAt = (cwd, args = [], env = {}) => spawnSync(process.execPath, [CLI, 'sync', ...args],
+  { cwd, encoding: 'utf8', env: { ...process.env, ...env } });
+// A project with work pending: a missing folder, a stale folder and a stale block.
+function pending() {
+  const dir = tmp();
+  runSync(dir);
+  fs.rmSync(path.join(dir, '.ai', 'audits'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.ai', 'oldfolder'));
+  fs.writeFileSync(path.join(dir, '.ai', 'oldfolder', 'README.md'), '# old\n');
+  fs.writeFileSync(path.join(dir, 'GEMINI.md'), oldBlock);
+  return dir;
+}
+const newerReadme = (dir, f) => fs.writeFileSync(readme(dir, f),
+  fs.readFileSync(readme(dir, f), 'utf8').replace(/\.ai-version [\d.]+/, '.ai-version 9.0.0'));
+
+for (const [name, make] of [
+  ['CLAUDE.md', (dir) => fs.writeFileSync(path.join(dir, 'CLAUDE.md'), newerBlock)],
+  ['knowledge/README.md', (dir) => newerReadme(dir, 'knowledge')],
+  ['_incoming/README.md', (dir) => newerReadme(dir, '_incoming')],
+]) {
+  for (const args of [[], ['--dry-run'], ['--global']]) {
+    d = pending();
+    make(d);
+    const home = tmp();
+    fs.mkdirSync(path.join(home, '.claude'));
+    fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), oldBlock);
+    const was = [tree(d), tree(home)];
+    const r = syncAt(d, args, { HOME: home });
+    check(`sync ${args.join(' ')} with a newer ${name} changes nothing and exits 1`, () => {
+      assert.strictEqual(r.status, 1, r.stderr);
+      assert.ok(r.stderr.includes('  newer rules (9.0.0) \u2014 upgrade dot-ai; nothing changed\n'), r.stderr);
+      assert.ok(!r.stderr.includes('Done.'), r.stderr);
+      assert.deepStrictEqual([tree(d), tree(home)], was);
+    });
+  }
+}
+
+d = pending();
+seed(d, '_incoming', '<!-- BEGIN .ai-folder -->\n<!-- .ai-version 9.0.0 -->\nmine\n<!-- END .ai-folder -->\n');
+const resMine = syncAt(d);
+check('an unmarked _incoming/README.md never counts as newer', () => {
+  assert.strictEqual(resMine.status, 0, resMine.stderr);
+  assert.ok(exists(d, '.ai', 'audits'));
+});
+
+d = pending();
+const gNewer = tmp();
+fs.mkdirSync(path.join(gNewer, '.claude'));
+const homeCfg = path.join(gNewer, '.claude', 'CLAUDE.md');
+fs.writeFileSync(homeCfg, newerBlock);
+const resHome = syncAt(d, ['--global'], { HOME: gNewer });
+check('sync --global with only a newer home file syncs the project, skips that file, exits 1', () => {
+  assert.strictEqual(resHome.status, 1, resHome.stderr);
+  assert.ok(resHome.stderr.includes(`  skip: ${homeCfg} has newer rules (9.0.0) \u2014 upgrade dot-ai\n`), resHome.stderr);
+  assert.strictEqual(fs.readFileSync(homeCfg, 'utf8'), newerBlock);
+  assert.ok(!fs.readFileSync(path.join(d, 'GEMINI.md'), 'utf8').includes('OLD'));
+  assert.ok(exists(d, '.ai', 'audits') && !exists(d, '.ai', 'oldfolder'));
+});
+
+// sync.run reports what it changed (dry: what it would change).
+const syncCmd = require('../src/commands/sync');
+function quiet(fn) {
+  const orig = console.error;
+  console.error = () => {};
+  try { return fn(); } finally { console.error = orig; }
+}
+const run = (cwd, dry) => quiet(() => syncCmd.run({
+  cwd, templateAiDir: TPL_DIR, instructionsPath: path.join(__dirname, '..', 'agent-instructions.md'), dry, global: false,
+}));
+
+d = pending();
+seed(d, 'knowledge', legacyReadme('knowledge'));
+fs.writeFileSync(readme(d, 'notes'), fs.readFileSync(readme(d, 'notes'), 'utf8').replace('**Loading:**', 'STALE'));
+fs.symlinkSync('GEMINI.md', path.join(d, 'AGENTS.md')); // one file under two names counts once
+const expected = [
+  { kind: 'add', path: path.join(d, '.ai', 'audits', 'README.md') },
+  { kind: 'update', path: readme(d, 'knowledge') },
+  { kind: 'update', path: readme(d, 'notes') },
+  { kind: 'remove', path: path.join(d, '.ai', 'oldfolder') },
+  { kind: 'update', path: path.join(d, 'GEMINI.md') },
+];
+const byPath = (list) => [...list].sort((a, b) => (a.path < b.path ? -1 : 1));
+const untouched = tree(d);
+const dryRes = run(d, true);
+check('a dry run reports every change and writes nothing', () => {
+  assert.strictEqual(dryRes.status, 'ok');
+  assert.deepStrictEqual(byPath(dryRes.changes), byPath(expected));
+  assert.deepStrictEqual(tree(d), untouched);
+});
+const realRes = run(d, false);
+check('a real run reports the same changes', () => {
+  assert.deepStrictEqual(realRes, { status: 'ok', changes: dryRes.changes });
+});
+check('a run with nothing to do reports no changes', () => {
+  assert.deepStrictEqual(run(d, false), { status: 'ok', changes: [] });
+  assert.deepStrictEqual(run(d, true), { status: 'ok', changes: [] });
+});
+newerReadme(d, 'notes');
+check('a refused run returns newer and no changes', () => {
+  assert.deepStrictEqual(run(d, false), { status: 'newer', changes: [] });
+});
+
+check('inject reports what it did, or would do', () => {
+  const f = path.join(tmp(), 'CLAUDE.md');
+  const block = '<!-- BEGIN .ai-convention -->\n<!-- .ai-version 1.4.0 -->\nx\n<!-- END .ai-convention -->';
+  const go = (dry) => quiet(() => wiring.inject(f, block, dry));
+  assert.strictEqual(go(true), 'appended');
+  assert.strictEqual(go(false), 'appended');
+  assert.strictEqual(go(false), 'unchanged');
+  fs.writeFileSync(f, oldBlock);
+  assert.strictEqual(go(true), 'updated');
+  assert.strictEqual(go(false), 'updated');
+  fs.writeFileSync(f, '<!-- BEGIN .ai-convention -->\n<!-- .ai-version 9.0.0 -->\n');
+  assert.strictEqual(go(false), 'malformed');
+  fs.writeFileSync(f, newerBlock);
+  assert.strictEqual(go(true), 'newer');
+  assert.strictEqual(go(false), 'newer');
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), newerBlock);
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nSYNC OK');
 process.exit(failures ? 1 : 0);

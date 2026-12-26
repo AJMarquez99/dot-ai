@@ -4,8 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { copyTree } = require('../lib/scaffold');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
-const { buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
-const { refreshReadme } = require('../lib/folder-readme');
+const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
+const { FOLDER_BEGIN, FOLDER_END, refreshReadme } = require('../lib/folder-readme');
+const { newerThan, compareVersions } = require('../lib/version-line');
 
 // True if a folder has no user content — it holds at most README.md and/or .gitignore
 // (an empty folder also qualifies). Such folders are safe to prune.
@@ -16,26 +17,30 @@ function onlyScaffoldFiles(dir) {
 
 // Remove non-manifest, non-_ folders that the template no longer defines and that
 // contain no user content. Never touches canonical or _-prefixed folders.
+// Returns a 'remove' change per folder removed (dry: that would be).
 function pruneStaleFolders(aiDir, dry) {
-  if (!fs.existsSync(aiDir)) return;
+  const changes = [];
+  if (!fs.existsSync(aiDir)) return changes;
   for (const name of fs.readdirSync(aiDir)) {
     const full = path.join(aiDir, name);
     if (name.startsWith('_')) continue;          // user-owned; before stat (may be a dangling link)
     if (!fs.statSync(full).isDirectory()) continue;
     if (isCanonical(name)) continue;             // template-defined
     if (!onlyScaffoldFiles(full)) continue;      // has user content
+    changes.push({ kind: 'remove', path: full });
     if (dry) { console.error(`  would remove stale folder: ${name}`); continue; }
     fs.rmSync(full, { recursive: true, force: true });
     console.error(`  removed stale folder: ${name}`);
   }
+  return changes;
 }
 
 // Rewrite an existing convention block (only if present) to the latest instructions.
 // The conventionInstalled guard guarantees the file exists AND has the block, so
 // inject() takes its in-place replace branch — it never newly-wires a block-less file.
 function resyncBlock(file, block, dry) {
-  if (!conventionInstalled(file)) return;   // never newly-wires
-  inject(file, block, dry);                 // delegates the BEGIN..END replace to wiring.inject
+  if (!conventionInstalled(file)) return undefined; // never newly-wires
+  return inject(file, block, dry);                  // delegates the BEGIN..END replace to wiring.inject
 }
 
 // A user's own _incoming/README.md is left alone; only one carrying our marker is managed.
@@ -45,38 +50,82 @@ function isManagedIncoming(readme) {
   return text.split('\n').some((l) => l.trim() === INCOMING_MARKER);
 }
 
-// Refresh the .ai-folder block in each existing folder README from the template
-// (migrating unmodified v1.0.0 READMEs; customized ones are reported and skipped).
-function refreshFolderReadmes(templateAiDir, aiDir, dry) {
+// The shipped folder READMEs that sync manages, each with the project file it applies to.
+function folderReadmes(templateAiDir, aiDir) {
+  const out = [];
   for (const entry of fs.readdirSync(templateAiDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const tpl = path.join(templateAiDir, entry.name, 'README.md');
     if (!fs.existsSync(tpl)) continue;
     const readme = path.join(aiDir, entry.name, 'README.md');
     if (entry.name === INCOMING && !isManagedIncoming(readme)) continue;
-    refreshReadme(readme, tpl, entry.name, dry);
+    out.push({ folder: entry.name, tpl, readme });
   }
+  return out;
+}
+
+// Refresh the .ai-folder block in each existing folder README from the template
+// (migrating unmodified v1.0.0 READMEs; customized ones are reported and skipped).
+function refreshFolderReadmes(templateAiDir, aiDir, dry) {
+  const changes = [];
+  for (const { folder, tpl, readme } of folderReadmes(templateAiDir, aiDir)) {
+    const action = refreshReadme(readme, tpl, folder, dry);
+    if (action === 'updated' || action === 'migrated') changes.push({ kind: 'update', path: readme });
+  }
+  return changes;
+}
+
+// The highest rules version among the project's managed blocks that is newer
+// than the one shipped for that file, or null.
+function newerProjectRules(configFiles, block, templateAiDir, aiDir) {
+  const targets = [
+    ...configFiles.filter(conventionInstalled).map((f) => [f, block, BEGIN, END]),
+    ...folderReadmes(templateAiDir, aiDir).filter((r) => fs.existsSync(r.readme))
+      .map((r) => [r.readme, fs.readFileSync(r.tpl, 'utf8'), FOLDER_BEGIN, FOLDER_END]),
+  ];
+  let found = null;
+  for (const [file, shipped, begin, end] of targets) {
+    const v = newerThan(fs.readFileSync(file, 'utf8'), shipped, begin, end);
+    if (compareVersions(v, found) > 0) found = v;
+  }
+  return found;
 }
 
 // opts: { cwd, templateAiDir, instructionsPath, dry, global }
+// Returns { status: 'ok' | 'newer', changes: [{ kind: 'add' | 'update' | 'remove', path }] };
+// in a dry run, changes is what would happen.
 function run(opts) {
   const { cwd, templateAiDir, instructionsPath, dry, global: isGlobal } = opts;
   const aiDir = path.join(cwd, '.ai');
-
-  console.error('Syncing .ai/ scaffold…');
-  copyTree(templateAiDir, aiDir, dry, [INCOMING]); // additive
-  refreshFolderReadmes(templateAiDir, aiDir, dry); // managed README blocks
-  pruneStaleFolders(aiDir, dry);           // reconcile (safe removals)
-
-  // Resync existing convention blocks to the latest agent-instructions.md.
   const block = buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
   const local = ['CLAUDE.md', 'GEMINI.md', 'AGENTS.md'].map((f) => path.join(cwd, f));
-  for (const f of local) resyncBlock(f, block, dry);
-  if (isGlobal) {
-    for (const tool of ['claude', 'gemini', 'codex']) {
-      resyncBlock(globalConfigFile(tool), block, dry);
-    }
+
+  console.error('Syncing .ai/ scaffold…');
+  // Checked before any write: a project with newer rules is left entirely alone.
+  const newer = newerProjectRules(local, block, templateAiDir, aiDir);
+  if (newer) {
+    console.error(`  newer rules (${newer}) — upgrade dot-ai; nothing changed`);
+    return { status: 'newer', changes: [] };
   }
+  const changes = [
+    ...copyTree(templateAiDir, aiDir, dry, [INCOMING]), // additive
+    ...refreshFolderReadmes(templateAiDir, aiDir, dry), // managed README blocks
+    ...pruneStaleFolders(aiDir, dry),                   // reconcile (safe removals)
+  ];
+
+  // Resync existing convention blocks to the latest agent-instructions.md.
+  const global = isGlobal ? ['claude', 'gemini', 'codex'].map(globalConfigFile) : [];
+  let status = 'ok';
+  const updated = new Set(); // real paths: a dry run must not count a symlinked file twice
+  for (const f of [...local, ...global]) {
+    const result = resyncBlock(f, block, dry);
+    if (result === 'newer') status = 'newer';
+    if (result !== 'updated') continue;
+    const real = fs.realpathSync(f);
+    if (!updated.has(real)) changes.push({ kind: 'update', path: f });
+    updated.add(real);
+  }
+  return { status, changes };
 }
 
 module.exports = { run, pruneStaleFolders, onlyScaffoldFiles, resyncBlock };

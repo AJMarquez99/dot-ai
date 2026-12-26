@@ -193,10 +193,11 @@ async function runSync(args) {
     else { console.error(`Unknown option: ${a}`); process.exit(2); }
   }
   refuseInsideAiLayer();
-  syncCmd.run({
+  const { status } = syncCmd.run({
     cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS,
     dry: dryRun, global: isGlobal,
   });
+  if (status === 'newer') { process.exitCode = 1; return; }
   console.error('Done.');
 }
 

@@ -549,6 +549,53 @@ version_line_parity_case() {
   pass "version line parity"
 }
 
+# A block from a newer dot-ai is skipped, not replaced (also with --dry-run).
+newer_block_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); cd "$work"
+  for ver in 9.0.0 1.10.0; do
+    printf '# t\n<!-- BEGIN .ai-convention -->\n<!-- .ai-version %s -->\nNEWER\n<!-- END .ai-convention -->\nAFTER\n' "$ver" > CLAUDE.md
+    cp CLAUDE.md before
+    for dry in "" "--dry-run"; do
+      # shellcheck disable=SC2086  # $dry is empty or one flag
+      out=$($runner --claude --no-plans $dry 2>&1) || fail "$name: newer block exit not 0"
+      cmp -s CLAUDE.md before || fail "$name: newer block ($ver) was replaced"
+      [ "$(printf '%s\n' "$out" | grep -F 'CLAUDE.md')" = "  skip: CLAUDE.md has newer rules ($ver) — upgrade dot-ai" ] \
+        || fail "$name: wrong newer-rules message ($ver $dry): $out"
+    done
+  done
+  cd /; rm -rf "$work"
+  pass "$name (newer block skipped)"
+}
+
+# Both installers read versions alike: same stderr and same bytes for a newer
+# version behind CRLF/indentation, in a second block, or merely looking like one.
+newer_block_parity_case() {
+  a=$(mktemp -d); b=$(mktemp -d)
+  bm='<!-- BEGIN .ai-convention -->'; em='<!-- END .ai-convention -->'
+  # Each entry is "<version expected in the skip message, or ->|<file body>".
+  for entry in \
+    "9.0.0|$bm\r\n \t<!-- .ai-version 9.0.0 --> \r\n$em\r\n" \
+    "9.0.0|\357\273\277$bm\n<!-- .ai-version 9.0.0 -->\n$em\n" \
+    "9.2.0|$bm\n<!-- .ai-version 0.9.0 -->\n$em\n$bm\n<!-- .ai-version 9.2.0 -->\n$em\n" \
+    "9.10.0|$bm\n<!-- .ai-version 9.10.0 -->\n$em\n$bm\n<!-- .ai-version 9.9.0 -->\n$em\n" \
+    "-|$bm\n<!-- .ai-version 0.9.0 -->\n$em\n<!-- .ai-version 9.0.0 -->\n" \
+    "-|$bm\n<!-- .ai-version 9.0 -->\nsee <!-- .ai-version 9.0.0 -->\n<!-- .ai-version 9.0.0-beta -->\n$em\n"
+  do
+    want=${entry%%|*}; body=${entry#*|}
+    # shellcheck disable=SC2059  # the body is the format, for its escapes
+    printf "$body" > "$a/CLAUDE.md"; cp "$a/CLAUDE.md" "$b/CLAUDE.md"
+    ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans 2>&1 | grep -F 'CLAUDE.md' > msg )
+    ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans 2>&1 | grep -F 'CLAUDE.md' > msg )
+    diff "$a/msg" "$b/msg" || fail "newer block parity: stderr differs for $body"
+    cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "newer block parity: bytes differ for $body"
+    got=$(sed -n 's/.*has newer rules (\([0-9.]*\)).*/\1/p' "$a/msg")
+    [ "${got:--}" = "$want" ] || fail "newer block parity: expected $want, got ${got:--} for $body"
+  done
+  rm -rf "$a" "$b"
+  pass "newer block parity"
+}
+
 # init inside a .ai/ layer is refused and creates no nested .ai/.ai (#15).
 inside_ai_case() {
   name="$1"; shift; runner="$1"; shift
@@ -748,6 +795,9 @@ single_block_no_warning_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 bom_marker_parity_case
 inject_newline_parity_case
 version_line_parity_case
+newer_block_case "install.sh" "sh $REPO_ROOT/install.sh"
+newer_block_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+newer_block_parity_case
 inside_ai_case "install.sh" "sh $REPO_ROOT/install.sh"
 inside_ai_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 inside_ai_symlink_case "install.sh" "sh $REPO_ROOT/install.sh"
