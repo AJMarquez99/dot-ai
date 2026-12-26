@@ -40,8 +40,9 @@ function resyncBlock(file, block, dry) {
 
 // A user's own _incoming/README.md is left alone; only one carrying our marker is managed.
 function isManagedIncoming(readme) {
-  return fs.existsSync(readme)
-    && fs.readFileSync(readme, 'utf8').split('\n').some((l) => l.trim() === INCOMING_MARKER);
+  let text;
+  try { text = fs.readFileSync(readme, 'utf8'); } catch { return false; } // missing, a directory, unreadable
+  return text.split('\n').some((l) => l.trim() === INCOMING_MARKER);
 }
 
 // Refresh the .ai-folder block in each existing folder README from the template

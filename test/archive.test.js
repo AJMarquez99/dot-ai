@@ -17,7 +17,7 @@ function scaffold(d) { execFileSync(process.execPath, [CLI, 'sync'], { cwd: d, s
 function archive(cwd, args, now = '2026-06-14') {
   const r = spawnSync(process.execPath, [CLI, 'archive', ...args],
     { cwd, encoding: 'utf8', env: { ...process.env, DOT_AI_NOW: now } });
-  return { ok: r.status === 0, stderr: r.stderr };
+  return { ok: r.status === 0, code: r.status, stderr: r.stderr };
 }
 const exists = (...p) => fs.existsSync(path.join(...p));
 
@@ -144,6 +144,50 @@ check('archived private file is still gitignored', () => {
   execFileSync('git', ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-q',
     '.ai/archive/_2026-06-14_foo.md'], { cwd: d, stdio: 'ignore' });
 });
+
+// Refuse when a file git ignores now would become committable in archive/.
+// Global and system excludes are neutralised so only the project's rules apply.
+Object.assign(process.env, {
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: tmp(),
+});
+function project({ repo = true, rule = true } = {}) {
+  const dir = tmp(); scaffold(dir);
+  if (repo) execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+  if (!rule) fs.writeFileSync(path.join(dir, '.ai', '.gitignore'), '');
+  return dir;
+}
+const archived = (dir) => fs.readdirSync(path.join(dir, '.ai', 'archive')).sort();
+
+for (const flags of [[], ['--dry-run']]) {
+  d = project({ rule: false });
+  const secret = place(d, '_incoming/secret.csv');
+  const untouchedArchive = archived(d);
+  check(`archive ${flags[0] || '(real run)'} refuses to make an ignored file committable`, () => {
+    const r = archive(d, ['.ai/_incoming/secret.csv', ...flags]);
+    assert.ok(!r.ok, 'should exit non-zero');
+    assert.strictEqual(r.code, 2);
+    for (const part of ['_incoming/secret.csv', '_*', '.ai/.gitignore', 'dot-ai doctor']) {
+      assert.ok(r.stderr.includes(part), `missing "${part}" in: ${r.stderr}`);
+    }
+    assert.ok(fs.existsSync(secret), 'source must remain');
+    assert.deepStrictEqual(archived(d), untouchedArchive);
+  });
+}
+
+for (const [label, opts, src] of [
+  ['with the shipped _* rule', {}, '_incoming/secret.csv'],
+  ['outside a repo', { repo: false, rule: false }, '_incoming/secret.csv'],
+  ['an ordinary file without the _* rule', { rule: false }, 'plans/foo.md'],
+  ['a private file that is not ignored', { rule: false }, 'plans/_foo.md'],
+]) {
+  d = project(opts);
+  const source = place(d, src);
+  check(`archive still works ${label}`, () => {
+    const r = archive(d, [`.ai/${src}`]);
+    assert.ok(r.ok, r.stderr);
+    assert.ok(!fs.existsSync(source), 'source should be gone');
+  });
+}
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nARCHIVE OK');
 process.exit(failures ? 1 : 0);

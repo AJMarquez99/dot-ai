@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
 const { today } = require('../lib/dates');
+const { classify } = require('../lib/git-ignore');
 
 const DATED = /^_?\d{4}-\d{2}-\d{2}_/;
 
@@ -46,6 +47,18 @@ function run(opts) {
   if (fs.existsSync(dest)) {
     console.error(`archive: destination already exists: ${path.relative(cwd, dest) || dest}`);
     process.exit(2);
+  }
+
+  // _incoming/ ignores itself, so without the _* rule archiving from it would expose the file.
+  // When git can't answer, carry on.
+  if (isPrivate) {
+    const relDest = path.join('archive', name);
+    const c = classify(aiDir, [rel, relDest]);
+    if (c.git && c.ignored.has(rel) && !c.ignored.has(relDest)) {
+      console.error(`archive: ${show(abs)} is gitignored, but ${show(dest)} would not be. `
+        + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');
+      process.exit(2);
+    }
   }
 
   if (dry) { console.error(`  would archive: ${show(abs)} -> ${show(dest)}`); return; }

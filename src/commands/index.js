@@ -73,8 +73,9 @@ function run(opts) {
     if (f === '' || f === '.' || /[\\/]/.test(f) || f.split(/[\\/]/).includes('..')) {
       fail(`folder must be a single folder name inside .ai/: ${opts.folder}`);
     }
-    if (UNINDEXED.includes(f)) fail(`${f}/ is not indexed (disposable or date-stamped).`);
-    if (f === INCOMING) fail(`${f}/ is not indexed (drop folder for files).`);
+    const lower = f.toLowerCase(); // macOS and Windows filesystems ignore case
+    if (UNINDEXED.includes(lower)) fail(`${f}/ is not indexed (disposable or date-stamped).`);
+    if (lower === INCOMING) fail(`${f}/ is not indexed (drop folder for files).`);
     const full = path.join(aiDir, f);
     if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) fail(`no such folder: ${f}/`);
     names = [f];

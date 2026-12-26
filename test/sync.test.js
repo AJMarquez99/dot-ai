@@ -290,5 +290,18 @@ check('sync leaves a dangling _incoming symlink alone', () => {
   assert.ok(!exists(d, 'nowhere'));
 });
 
+d = tmp();
+runSync(d);
+fs.rmSync(incoming(d, 'README.md'));
+fs.mkdirSync(incoming(d, 'README.md'));
+const staleCfg = path.join(d, 'CLAUDE.md');
+fs.writeFileSync(staleCfg, '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n');
+const resDir = sync(d);
+check('sync treats an _incoming/README.md directory as unmanaged and carries on', () => {
+  assert.strictEqual(resDir.status, 0, resDir.stderr);
+  assert.ok(!fs.readFileSync(staleCfg, 'utf8').includes('OLD'), 'block should be resynced');
+  assert.ok(fs.statSync(incoming(d, 'README.md')).isDirectory());
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nSYNC OK');
 process.exit(failures ? 1 : 0);

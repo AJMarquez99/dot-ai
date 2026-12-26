@@ -18,7 +18,7 @@ shared across tools (Claude, Gemini, Codex, etc.). It is not specific to any one
 ├── lessons/      # Corrections learned, staged to promote into guidelines (transient lifecycle)
 ├── notes/        # Undeveloped thoughts to revisit later (idea inbox)
 ├── context/      # Cross-session/agent coordination & handoff state (regenerable)
-├── _incoming/    # Drop folder for files waiting to be used or sorted (gitignored)
+├── _incoming/    # Drop folder for files waiting to be used or sorted (gitignored, may be absent)
 └── archive/      # Historical records (date-stamped, 90-day retention)
 ```
 
