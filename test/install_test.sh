@@ -1010,6 +1010,8 @@ linked_layer_case() {
         [ "$(readlink .ai)" = "$to" ] || fail "linked .ai ($r): link replaced"
       done
       diff "$a/log" "$b/log" || fail "linked .ai: messages differ"
+      LC_ALL=C tr -d '\n' < "$a/log" | LC_ALL=C grep -q "[$(printf '\001')-$(printf '\037')]" && fail "linked .ai: control characters shown"
+      case "$to" in "$out/$esc") grep -qF ' x?[2K?y?z ' "$a/log" || grep -qF '/x?[2K?y?z ' "$a/log" || fail "linked .ai: name not cleaned: $(cat "$a/log")" ;; esac
       [ "$(grep -cF "$msg" "$a/log")" -eq 1 ] || fail "linked .ai: not exactly one line: $(cat "$a/log")"
       [ "$(wc -l < "$a/log")" -eq 1 ] || fail "linked .ai: other lines about .ai: $(cat "$a/log")"
       diff -r "$out/before" "$out/full" || fail "linked .ai: wrote through the link"

@@ -64,6 +64,18 @@ if (process.platform !== 'win32') { // no such names there
     fs.chmodSync(ai('data'), 0o755);
     if (process.getuid() !== 0) clean(r, '\n    at ');
   });
+  check('a linked .ai/ in doctor, sync and init', () => {
+    const target = path.join(tmp(), EVIL), d = tmp();
+    fs.mkdirSync(target); scaffold(d);
+    fs.renameSync(path.join(d, '.ai'), path.join(target, 'layer'));
+    fs.symlinkSync(path.join(target, 'layer'), path.join(d, '.ai'));
+    clean(run(['doctor'], d), `.ai/ is a link to ${path.dirname(target)}/${NAME}/layer \u2014 `);
+    for (const args of [['sync'], ['init', '--no-md']]) {
+      clean(run(args, d), `  skip (link): .ai -> ${path.dirname(target)}/${NAME}/layer \u2014 `);
+    }
+    fs.rmSync(path.join(d, '.ai')); fs.symlinkSync(EVIL, path.join(d, '.ai')); // dangling
+    clean(run(['sync'], d), `  skip (link): .ai -> ${NAME} \u2014 `);
+  });
   check('unknown options and commands', () => { clean(run([`--${EVIL}`]), 'Unknown option'); clean(run([EVIL]), 'Unknown command'); });
 }
 
