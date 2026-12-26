@@ -239,8 +239,9 @@ It also forces the C locale, because `doctor` matches one of git's messages. The
 `src/lib/housekeeping.js` adds `log.showSignature=false`, which stops the signature program. These
 cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what else a new subcommand
 can run before adding it. `git()` stops git after 10 seconds and doesn't ask again in that project.
-That isn't the same as a project without git, since private files may be at stake: `classify()` returns
-`timedOut`, and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
+That, or a git that fails where there is a `.git` at or above (a corrupt index, a refused owner), isn't
+the same as a project without git, since private files may be at stake: `classify()` returns `unsure`,
+and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
 (exit `1`) and `doctor` reports a problem.
 
 `check-ignore` fails as a whole if one path lies in a submodule. So `doctor` leaves out folders with a

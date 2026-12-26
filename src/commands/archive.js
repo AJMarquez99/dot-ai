@@ -56,18 +56,18 @@ function run(opts) {
   // Without git there is nothing to expose. A git that can't tell leaves it open, so stop.
   if (isPrivate) {
     const from = fileStates(aiDir, abs), to = fileStates(aiDir, dest);
-    const has = (...states) => [...from, ...to].some((s) => states.includes(s));
-    if (has('hung')) { log(`archive: ${NO_ANSWER}; nothing moved`); process.exit(2); }
-    const committable = from.includes('open') && !from.includes('ignored'); // already
-    const inRepo = from.some((s) => s !== 'none') && !committable;
-    if (inRepo && to.includes('open')) {
-      log(`archive: ${show(abs)} ${from.includes('ignored') ? 'is gitignored' : 'may be private (git could not check it)'}, but ${show(dest)} would not be. `
+    const says = (states, state) => states.some((s) => s.state === state);
+    const refuse = (why) => { log(`archive: ${why}`); process.exit(2); };
+    const reason = [...from, ...to].filter((s) => s.state === 'unknown').map((s) => s.reason)[0];
+    if (reason === NO_ANSWER) refuse(`${NO_ANSWER}; nothing moved`);
+    const committable = says(from, 'open') && !says(from, 'ignored'); // already
+    const inRepo = from.some((s) => s.state !== 'none') && !committable;
+    if (inRepo && says(from, 'ignored') && says(to, 'open')) {
+      refuse(`${show(abs)} is gitignored, but ${show(dest)} would not be. `
         + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');
-      process.exit(2);
     }
-    if (inRepo && to.includes('unknown') && !to.includes('ignored')) {
-      log(`archive: git could not check ${show(dest)}; nothing moved`);
-      process.exit(2);
+    if (inRepo && (says(to, 'open') || (says(to, 'unknown') && !says(to, 'ignored')))) {
+      refuse(`git could not check if this file stays private (${reason}); nothing moved`);
     }
   }
 

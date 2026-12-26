@@ -36,7 +36,7 @@ function git(args, cwd, input, timeout = limits.ms) {
   if (gaveUp(cwd)) return { ...none, timedOut: true };
   // C locale: git translates its messages, and doctor matches one.
   const r = spawnSync('git', [...SAFE_ARGS, ...args], {
-    cwd, encoding: 'utf8', input, timeout, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
+    cwd, encoding: 'utf8', input, timeout, maxBuffer: 2 ** 26, killSignal: 'SIGKILL', env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
   });
   // EPIPE with a status: git stopped before reading all of `input`, and that is its answer.
   if (r.error && !(r.error.code === 'EPIPE' && r.status !== null)) {
@@ -46,6 +46,19 @@ function git(args, cwd, input, timeout = limits.ms) {
   }
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
+
+// Is there a .git at or above `dir`? Then a git that fails there says nothing about
+// whether files are safe. Not opened.
+function inRepo(dir) {
+  let at;
+  try { at = fs.realpathSync(dir); } catch { return false; }
+  for (;; at = path.dirname(at)) {
+    try { fs.lstatSync(path.join(at, '.git')); return true; } catch { /* go on */ }
+    if (at === path.dirname(at)) return false;
+  }
+}
+
+const firstLine = (r) => (r.err ? `: ${r.err.split('\n')[0]}` : '');
 
 // The ignored ones of `names` from a single git call, or null if that can't tell.
 // The paths are absolute, so that git refuses them if `dir` is outside its work tree.
@@ -64,23 +77,24 @@ function quickIgnored(dir, names) {
 
 // Which of `names` (relative to `dir`; dirs may end in '/') does git ignore?
 // One git call if all is well; more only to find the reason. Tracked paths are never reported (a force-added file is
-// shareable). Returns { git: false, reason } when git can't answer. With timedOut the
-// project may well use git: nothing is known about the names, so callers must not go
-// on as they do where there is no git. With repo there is a work tree, but git answers
-// for none of `names`: one path inside a submodule is enough, so don't mix folders.
+// shareable). Returns { git: false, reason } when git can't answer. With unsure
+// there is a repo, or git took too long to say: nothing is known about any of `names`,
+// so callers must not go on as they do where there is no git. One path inside a
+// submodule is enough for that, so don't mix folders.
 function classify(dir, names) {
   const quick = quickIgnored(dir, names);
   if (quick) return { git: true, ignored: quick };
   const inside = git(['rev-parse', '--is-inside-work-tree'], dir);
-  if (inside.timedOut) return { git: false, reason: NO_ANSWER, timedOut: true };
+  if (inside.timedOut) return { git: false, reason: NO_ANSWER, unsure: true };
   if (!inside.ok) return { git: false, reason: 'git could not be run' };
+  if (inside.status !== 0 && inRepo(dir)) return { git: false, reason: `git rev-parse failed${firstLine(inside)}`, unsure: true };
   if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
   if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
   if (names.length === 0) return { git: true, ignored: new Set() };
   const r = git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
-  if (r.timedOut) return { git: false, reason: NO_ANSWER, timedOut: true };
+  if (r.timedOut) return { git: false, reason: NO_ANSWER, unsure: true };
   if (r.status === 1) return { git: true, ignored: new Set() };
-  if (r.status !== 0) return { git: false, repo: true, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
+  if (r.status !== 0) return { git: false, reason: `git check-ignore failed${firstLine(r)}`, unsure: true };
   return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
 }
 
@@ -89,21 +103,21 @@ function classify(dir, names) {
 // index is never shared, so nothing needs a name-only row.
 function publicIgnored(dir, names) {
   const c = classify(dir, [...names, 'README.md']);
-  if (!c.git) return { ignored: new Set(), note: c.reason, ...(c.timedOut && { timedOut: true }) };
+  if (!c.git) return { ignored: new Set(), note: c.reason, ...(c.unsure && { unsure: true }) };
   if (c.ignored.has('README.md')) return { ignored: new Set(), note: null };
   return { ignored: c.ignored, note: null };
 }
 
-// What git says about one file: 'ignored', 'open', 'none' (no repo there), 'unknown'
-// or 'hung'. Asked from `dir` and from the file's own folder, which can be in another
+// What git says about one file, as { state, reason }: 'ignored', 'open', 'none' (no repo
+// there) or 'unknown'. Asked from `dir` and from the file's own folder, which can be in another
 // repo (a submodule, a clone), as each repo only knows its own rules.
 function fileStates(dir, file) {
   const own = path.dirname(file);
   return [dir, ...(own !== dir && fs.existsSync(own) ? [own] : [])].map((from) => {
     const name = path.relative(from, file);
     const c = classify(from, [name]);
-    if (c.git) return c.ignored.has(name) ? 'ignored' : 'open';
-    return c.timedOut ? 'hung' : c.repo ? 'unknown' : 'none';
+    if (c.git) return { state: c.ignored.has(name) ? 'ignored' : 'open' };
+    return { state: c.unsure ? 'unknown' : 'none', reason: c.reason };
   });
 }
 
@@ -112,4 +126,4 @@ function ignoredEntries(dir, names) {
   return names.length ? publicIgnored(dir, names).ignored : new Set();
 }
 
-module.exports = { limits, gaveUp, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };
+module.exports = { limits, gaveUp, inRepo, firstLine, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };

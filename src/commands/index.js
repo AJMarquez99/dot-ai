@@ -54,13 +54,12 @@ function indexFolder(aiDir, name, templateAiDir, opts, state) {
   let seed = fs.readFileSync(seedPath, 'utf8').replace(/\r\n/g, '\n');
   if (!usingOwn) seed = seedFolderReadme(seed, name);
   const pubGit = publicIgnored(dir, pub);
-  if (pubGit.note && !state.gitNoted) {
-    log(pubGit.timedOut ? `  ${pubGit.note} — each README.md is left as it is, since private files could end up in it`
-      : `  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
+  if (pubGit.unsure) state.unsure.push({ name, reason: pubGit.note });
+  else if (pubGit.note && !state.gitNoted) {
+    log(`  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
     state.gitNoted = true;
   }
-  if (pubGit.timedOut) process.exitCode = 1;
-  else updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
+  if (!pubGit.unsure) updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
   const privFile = path.join(dir, '_README.md');
   if (opts.private || fs.existsSync(privFile)) {
     updateIndexFile(dir, privFile, idx.privateSeed(), priv, new Set(), false, opts.dry);
@@ -90,8 +89,12 @@ function run(opts) {
       .filter((f) => !UNINDEXED.includes(f) && fs.existsSync(path.join(aiDir, f)));
   }
   log(`Indexing ${aiDir}…`);
-  const state = { gitNoted: false }; // one git-unavailable note per run
+  const state = { gitNoted: false, unsure: [] }; // one git-unavailable note per run
   for (const n of names) indexFolder(aiDir, n, opts.templateAiDir, opts, state);
+  if (state.unsure.length) {
+    log(`  README.md not updated in ${state.unsure.map((u) => `${u.name}/`).join(', ')}: private files could end up in it (${state.unsure[0].reason})`);
+    process.exitCode = 1;
+  }
 }
 
 module.exports = { run };

@@ -16,7 +16,7 @@ const { today } = require('../lib/dates');
 const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
 const { managedFiles, globalConfigFiles, pristineFiles } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
-const { git, ignoredEntries, gaveUp, NO_ANSWER } = require('../lib/git-ignore');
+const { git, ignoredEntries, gaveUp, inRepo, firstLine, NO_ANSWER } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
 const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
@@ -387,6 +387,11 @@ function diagnoseIgnore(aiDir) {
     notes.push(`${inside.timedOut ? NO_ANSWER : 'git not on PATH'} — could not verify the _* rule is in force`);
     return { problems, notes, unchecked };
   }
+  // There is a .git, so files may be at stake whatever the reason git fails.
+  if (inside.status !== 0 && inRepo(aiDir)) {
+    unchecked.push(`could not check the _* rule (git rev-parse failed${firstLine(inside)})`);
+    return { problems, notes, unchecked };
+  }
   // Only git's own "not a git repository (or any of the parent directories)" (or
   // being inside .git/, where there is no work tree) means no repo. Any other
   // failure — a bad GIT_DIR ("not a git repository: '<path>'"), a safe.directory
@@ -399,8 +404,7 @@ function diagnoseIgnore(aiDir) {
     return { problems, notes, unchecked };
   }
   if (inside.status !== 0 || inside.out !== 'true') {
-    const why = inside.err.split('\n')[0];
-    notes.push(`could not verify the _* rule (git rev-parse failed${why ? `: ${why}` : ''})`);
+    notes.push(`could not verify the _* rule (git rev-parse failed${firstLine(inside)})`);
     return { problems, notes, unchecked };
   }
 
@@ -418,7 +422,7 @@ function diagnoseIgnore(aiDir) {
   const probe = (folder) => `./${folder}_dot-ai-doctor-probe.md`;
   const ask = (some) => {
     const r = git(['check-ignore', '-z', '--stdin'], aiDir, some.map((f) => `${probe(f)}\0`).join(''));
-    if (r.status !== 0 && r.status !== 1) return { why: r.err.split('\n')[0] || 'git check-ignore failed' };
+    if (r.status !== 0 && r.status !== 1) return { why: `git check-ignore failed${firstLine(r)}` };
     const ignored = new Set(r.out.split('\0'));
     return { open: some.filter((f) => !ignored.has(probe(f))) };
   };
@@ -440,7 +444,8 @@ function diagnoseIgnore(aiDir) {
   // files already in the index, so the rule silently fails for exactly the files
   // it was added to protect.
   const ls = git(['ls-files', '-z'], aiDir);
-  if (ls.ok && ls.status === 0 && ls.out) {
+  if (ls.status !== 0) unchecked.push(`could not check for tracked _-prefixed files (git ls-files failed${firstLine(ls)})`);
+  else if (ls.out) {
     const tracked = ls.out.split('\0').filter(Boolean)
       .filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
     for (const t of tracked.slice(0, 5)) {

@@ -109,7 +109,8 @@ d = tmp(); gitInit(d); scaffold(d);
 check('doctor reports a git error as unverifiable, not as a non-repo', () => {
   const r = doctorErr(d, { GIT_DIR: path.join(d, 'nonexistent', '.git') });
   assert.ok(!/not a git repository —/.test(r.stderr), `must not claim a non-repo:\n${r.stderr}`);
-  assert.ok(/could not verify the _\* rule/.test(r.stderr), `should say it could not verify:\n${r.stderr}`);
+  assert.ok(/\u2717 could not check the _\* rule/.test(r.stderr), `should say it could not check:\n${r.stderr}`);
+  assert.ok(!r.ok, 'should exit non-zero');
 });
 
 d = tmp(); gitInit(d); scaffold(d);

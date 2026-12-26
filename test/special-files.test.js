@@ -127,7 +127,7 @@ if (process.platform !== 'win32') {
         text: 'git did not answer \u2014 could not verify that private files are ignored; check the .gitignore files in this project' }]);
       assert.ok(i.todo.includes("1 unlisted file(s) in notes/ — run 'dot-ai index'"), 'the rest is still checked');
       assert.deepStrictEqual(gi.publicIgnored(path.join(d, '.ai', 'data'), ['a.md']),
-        { ignored: new Set(), note: 'git did not answer', timedOut: true });
+        { ignored: new Set(), note: 'git did not answer', unsure: true });
     });
   });
   // The same through the commands, with a git that hangs and the limit shortened.
@@ -256,6 +256,64 @@ for (const [kind, add] of Object.entries(NESTED)) {
     assert.strictEqual(cli(d, 'archive', '.ai/ext/_x.md').status, 0);
   });
 }
+// A repo is there and git runs, but fails.
+const FAILING = {
+  'a corrupt index': [(d) => fs.writeFileSync(path.join(d, '.git', 'index'), 'junk'), {}, /index file smaller than expected/],
+  'a refused owner': [() => {}, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }, /(dubious ownership|unsafe repository)/],
+  'a broken .git': [(d) => fs.rmSync(path.join(d, '.git', 'HEAD')), {}, /not a git repository/],
+};
+for (const [kind, [breakIt, env, reason]] of Object.entries(FAILING)) {
+  const run = (d, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: d, encoding: 'utf8',
+    env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', ...env } });
+  const broken = () => { const d = project(); gitInit(d); breakIt(d); return d; };
+  const oneLine = (text) => text.split('\n').filter((l) => reason.test(l)).length === 1;
+  check(`${kind}: archive refuses a private file, moves others`, () => {
+    const d = broken();
+    for (const f of ['_p.md', 'open.md']) fs.writeFileSync(path.join(d, '.ai', 'plans', f), 'x');
+    for (const flags of [[], ['--dry-run']]) {
+      const r = run(d, 'archive', '.ai/plans/_p.md', ...flags);
+      assert.strictEqual(r.status, 2, r.stderr);
+      assert.ok(oneLine(r.stderr) && r.stderr.trim().split('\n').length === 1 && r.stderr.includes('nothing moved'), r.stderr);
+    }
+    assert.ok(fs.existsSync(path.join(d, '.ai', 'plans', '_p.md')));
+    assert.strictEqual(run(d, 'archive', '.ai/plans/open.md').status, 0);
+  });
+  check(`${kind}: index adds no public rows`, () => {
+    const d = broken();
+    for (const f of ['a.md', '_b.md']) fs.writeFileSync(path.join(d, '.ai', 'data', f), 'x');
+    const file = path.join(d, '.ai', 'data', 'README.md'), before = fs.readFileSync(file, 'utf8');
+    const r = run(d, 'index', '--private');
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.ok(oneLine(r.stderr), r.stderr);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+    assert.ok(fs.readFileSync(path.join(d, '.ai', 'data', '_README.md'), 'utf8').includes('_b.md'));
+  });
+  check(`${kind}: doctor reports a problem`, () => {
+    const r = run(broken(), 'doctor');
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.ok(/\u2717 could not check/.test(r.stderr) && reason.test(r.stderr) && !/in force \(git|no problems|structure is fine|inert/.test(r.stderr), r.stderr);
+  });
+}
+check('a failing ls-files is a problem for doctor', () => {
+  const d = project(); gitInit(d);
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\ncase "$*" in *ls-files*) echo 'fatal: boom' >&2; exit 128 ;; esac\nPATH="${process.env.PATH}" exec git "$@"\n`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [CLI, 'doctor'], { cwd: d, encoding: 'utf8', env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', PATH: `${bin}:${process.env.PATH}` } });
+  assert.strictEqual(r.status, 1, r.stderr);
+  assert.ok(r.stderr.includes('fatal: boom'), r.stderr);
+});
+check('no repo, or no git: archive, index and doctor work as before', () => {
+  for (const [repo, env] of [[false, {}], [true, { PATH: tmp() }]]) {
+    const d = project(); if (repo) gitInit(d);
+    fs.writeFileSync(path.join(d, '.ai', 'plans', '_p.md'), 'x'); fs.writeFileSync(path.join(d, '.ai', 'data', 'a.md'), 'x');
+    const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: d, encoding: 'utf8', env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', ...env } });
+    assert.strictEqual(run('archive', '.ai/plans/_p.md').status, 0);
+    assert.strictEqual(run('index').status, 0);
+    assert.ok(fs.readFileSync(path.join(d, '.ai', 'data', 'README.md'), 'utf8').includes('[a.md]'));
+    const r = run('doctor');
+    assert.strictEqual(r.status, 0, r.stderr);
+  }
+});
 if (POSIX && process.getuid() !== 0) check('doctor copes with a folder that cannot be opened', () => {
   const d = project(); gitInit(d);
   const locked = path.join(d, '.ai', 'locked');

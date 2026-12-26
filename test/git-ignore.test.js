@@ -57,11 +57,12 @@ check('publicIgnored: normal repo -> ignored names', () => {
 function reference(dir, names) {
   const inside = gi.git(['rev-parse', '--is-inside-work-tree'], dir);
   if (!inside.ok) return { git: false, reason: 'git could not be run' };
+  if (inside.status !== 0 && gi.inRepo(dir)) return { git: false, unsure: true, reason: `git rev-parse failed: ${inside.err.split('\n')[0]}` };
   if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
   if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
   const r = gi.git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
   if (r.status === 1) return { git: true, ignored: new Set() };
-  if (r.status !== 0) return { git: false, repo: true, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
+  if (r.status !== 0) return { git: false, unsure: true, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };
   return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
 }
 function withEnv(env, fn) {
