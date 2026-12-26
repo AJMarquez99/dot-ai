@@ -811,51 +811,87 @@ check('an unreadable .ai/ does not crash doctor', () => {
   assert.ok(!/\n\s+at |Error:/.test(r.stderr), r.stderr);
 });
 
-// A project can ship a folder that is itself a bare git repo; git run in it
-// would obey that repo's config, which can name programs to execute.
+// A project can come with a git repo inside .ai/; git run there would obey that
+// repo's config, which can name programs to execute.
 const gitVersion = (/(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' })) || []).slice(1).map(Number);
 const canRefuseBare = gitVersion[0] > 2 || (gitVersion[0] === 2 && gitVersion[1] >= 38);
-// Turn .ai/lessons into such a repo. Returns { lessons, sentinel }.
-function plantRepo(dd) {
+// Each trap turns .ai/lessons into such a repo; `fires` are plain git commands that run its program.
+const TRAPS = {
+  'bare repo (signature check, fsmonitor)': {
+    skip: !canRefuseBare,
+    fires: [['log', '--', '.'], ['check-ignore', 'a.md']],
+    plant(g, lessons, program) {
+      g(['init', '-q', '--bare', '.']);
+      const blob = g(['hash-object', '-w', '--stdin'], 'x\n');
+      const tree = g(['mktree'], `100644 blob ${blob}\ta.md\n`);
+      const who = 't <t@example.com> 1700000000 +0000';
+      const id = g(['hash-object', '-t', 'commit', '-w', '--stdin'],
+        `tree ${tree}\nauthor ${who}\ncommitter ${who}\n`
+        + 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n eA==\n -----END PGP SIGNATURE-----\n\nx\n');
+      g(['update-ref', 'HEAD', id]);
+      g(['read-tree', id]);
+      fs.appendFileSync(path.join(lessons, 'config'),
+        `[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = ${program}\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${program}\n`);
+    },
+  },
+  'normal repo with fsmonitor': {
+    fires: [['check-ignore', 'a.md'], ['ls-files']],
+    plant(g, lessons, program) {
+      g(['init', '-q']);
+      g(['add', 'a.md']);
+      g(['config', 'core.fsmonitor', program]);
+    },
+  },
+  'partial clone that fetches missing objects': {
+    fires: [['log', '--name-only', '--', '.'], ['check-ignore', 'untracked.md']],
+    plant(g, lessons, program) {
+      g(['init', '-q']);
+      fs.writeFileSync(path.join(lessons, '.gitignore'), '*.tmp\n');
+      g(['add', 'a.md', '.gitignore']);
+      g(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x']);
+      const missing = [g(['rev-parse', 'HEAD^{tree}']), g(['rev-parse', 'HEAD:.gitignore'])];
+      g(['update-index', '--skip-worktree', '.gitignore']); // so git reads it from the repo
+      fs.rmSync(path.join(lessons, '.gitignore'));
+      for (const o of missing) fs.rmSync(path.join(lessons, '.git', 'objects', o.slice(0, 2), o.slice(2)));
+      for (const [k, v] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'o'],
+        ['remote.o.promisor', 'true'], ['remote.o.url', lessons], ['remote.o.uploadpack', program]]) g(['config', k, v]);
+    },
+  },
+};
+function plantRepo(dd, trap) {
   const lessons = path.join(dd, '.ai', 'lessons');
   const evil = tmp();
   const sentinel = path.join(evil, 'ran');
   const program = path.join(evil, 'program.sh');
   fs.writeFileSync(program, `#!/bin/sh\necho x >> '${sentinel}'\nexit 1\n`, { mode: 0o755 });
-  const g = (args, input) => execFileSync('git', args, { cwd: lessons, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
-  g(['init', '-q', '--bare', '.']);
-  const blob = g(['hash-object', '-w', '--stdin'], 'x\n');
-  const tree = g(['mktree'], `100644 blob ${blob}\ta.md\n`);
-  const who = 't <t@example.com> 1700000000 +0000';
-  const commitId = g(['hash-object', '-t', 'commit', '-w', '--stdin'],
-    `tree ${tree}\nauthor ${who}\ncommitter ${who}\n`
-    + 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n eA==\n -----END PGP SIGNATURE-----\n\nx\n');
-  g(['update-ref', 'HEAD', commitId]);
-  g(['read-tree', commitId]);
-  fs.appendFileSync(path.join(lessons, 'config'),
-    `[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = ${program}\n[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ${program}\n`);
   fs.writeFileSync(path.join(lessons, 'a.md'), 'x\n');
+  const g = (args, input) => execFileSync('git', args, { cwd: lessons, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+  trap.plant(g, lessons, program);
+  fs.rmSync(sentinel, { force: true });
   return { lessons, sentinel };
 }
-if (POSIX && canRefuseBare) {
-  check('a git repo planted in lessons/ never gets its programs run', () => {
-    const control = plantRepo(project());
-    for (const args of [['log', '--', '.'], ['check-ignore', 'a.md'], ['status']]) {
+for (const [name, trap] of Object.entries(TRAPS)) {
+  if (!POSIX || trap.skip) { console.log(`skip: planted ${name}`); continue; }
+  check(`a program named by a planted ${name} is never run`, () => {
+    const control = plantRepo(project(), trap);
+    for (const args of trap.fires) {
       fs.rmSync(control.sentinel, { force: true });
       spawnSync('git', args, { cwd: control.lessons });
-      if (args[0] === 'log') assert.ok(fs.existsSync(control.sentinel), 'the trap must work for plain git');
+      assert.ok(fs.existsSync(control.sentinel), `the trap must work for plain git ${args[0]}`);
     }
+    const ran = [];
     for (const args of [['doctor'], ['index', '--dry-run'], ['index']]) {
-      for (const git of [false, true]) {
-        const dd = project(); if (git) gitInit(dd);
-        const { sentinel } = plantRepo(dd);
+      for (const inRepo of [false, true]) {
+        const dd = project(); if (inRepo) gitInit(dd);
+        const { sentinel } = plantRepo(dd, trap);
         const r = spawnSync(process.execPath, [CLI, ...args], { cwd: dd, encoding: 'utf8' });
-        assert.ok(!fs.existsSync(sentinel), `${args.join(' ')} ran the planted program`);
+        if (fs.existsSync(sentinel)) ran.push(args.join(' '));
         assert.ok(!/\n\s+at |Error:/.test(r.stderr), r.stderr);
       }
     }
+    assert.deepStrictEqual(ran, []);
   });
-} else console.log('skip: planted git repo (needs POSIX and git 2.38+)');
+}
 
 check('inspect prints nothing and returns null without any .ai/', () => {
   const real = console.error; const printed = [];

@@ -4,13 +4,19 @@ const { spawnSync } = require('child_process');
 
 // Run git, tolerating its absence. status null means git could not be executed,
 // or took longer than `timeout` ms (default: no limit).
-// Every git call must go through here: a project can ship a folder that is itself
-// a bare repo, and git run inside it would execute programs its config names.
-// safe.bareRepository=explicit (git 2.38+) makes git refuse such a folder.
+// Every git call must go through here: a project can come with a git repo of its
+// own inside .ai/, and its config can name programs for git to run. This stops:
+//   safe.bareRepository=explicit  git using a folder that is itself a bare repo (git 2.38+)
+//   core.fsmonitor=false          the core.fsmonitor program
+//   GIT_ALLOW_PROTOCOL=none       a partial clone fetching missing objects, which can
+//                                 start remote.*.uploadpack, core.sshCommand or an ext:: url
+// Checked for rev-parse, check-ignore, ls-files and log --name-only (which also needs
+// log.showSignature=false); another subcommand may run other configured programs.
 function git(args, cwd, input, timeout) {
   // C locale: git translates its messages, and doctor matches one.
-  const r = spawnSync('git', ['-c', 'safe.bareRepository=explicit', ...args], {
-    cwd, encoding: 'utf8', input, timeout, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' },
+  const r = spawnSync('git', ['-c', 'safe.bareRepository=explicit', '-c', 'core.fsmonitor=false', ...args], {
+    cwd, encoding: 'utf8', input, timeout,
+    env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_ALLOW_PROTOCOL: 'none' },
   });
   if (r.error) return { ok: false, status: null, out: '', err: '' };
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
