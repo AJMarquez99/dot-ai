@@ -45,7 +45,7 @@ With npx there is nothing to install: `npx @ajmarquez99/dot-ai@latest sync`.
   terminal and without `--yes` it only previews. Linked git worktrees are skipped, and it doesn't
   enter `node_modules`, `template(s)`, `fixtures` or `__fixtures__` folders.
 - Nothing is committed; review the diff and commit it yourself.
-- The first update to 1.4.0 changes the rules block and all folder READMEs once.
+- The first update to 1.3.1 changes the rules block and all folder READMEs once.
   A config file without a final newline gets one when its block is updated.
 - `sync` leaves a project with newer rules than yours alone: it prints
   `newer rules (x.y.z) — upgrade dot-ai; nothing changed in this project` and exits 1. dot-ai 1.3.0
@@ -129,7 +129,7 @@ The installer appends a marked block to your agent's config file:
 
 ```markdown
 <!-- BEGIN .ai-convention -->
-<!-- .ai-version 1.4.0 -->
+<!-- .ai-version 1.3.1 -->
 
 …the rest of agent-instructions.md…
 
@@ -144,7 +144,7 @@ survives every reinstall and never gets duplicated:
 
 ```markdown
 <!-- BEGIN .ai-convention -->
-<!-- .ai-version 1.4.0 -->
+<!-- .ai-version 1.3.1 -->
 
 …installer-managed convention…
 

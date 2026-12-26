@@ -559,7 +559,7 @@ check('a refused run returns the newer version and no changes', () => {
 
 check('inject reports what it did, or would do', () => {
   const f = path.join(tmp(), 'CLAUDE.md');
-  const block = '<!-- BEGIN .ai-convention -->\n<!-- .ai-version 1.4.0 -->\nx\n<!-- END .ai-convention -->';
+  const block = '<!-- BEGIN .ai-convention -->\n<!-- .ai-version 1.3.1 -->\nx\n<!-- END .ai-convention -->';
   const go = (dry) => quiet(() => wiring.inject(f, block, dry));
   assert.strictEqual(go(true), 'appended');
   assert.strictEqual(go(false), 'appended');

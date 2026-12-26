@@ -1,4 +1,4 @@
-<!-- .ai-version 1.4.0 -->
+<!-- .ai-version 1.3.1 -->
 
 # The `.ai/` Project Directory Convention
 
