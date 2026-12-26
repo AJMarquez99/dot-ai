@@ -7,51 +7,68 @@ const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, isCanonical } = require(
 const { cascadeChain } = require('../lib/cascade');
 const idx = require('../lib/index-section');
 const markers = require('../lib/markers');
-const { FOLDER_BEGIN, FOLDER_END } = require('../lib/folder-readme');
+const { FOLDER_BEGIN, FOLDER_END, legacyText } = require('../lib/folder-readme');
+const { blockVersion, compareVersions } = require('../lib/version-line');
+const { BEGIN, END, buildBlock } = require('../lib/wiring');
+const { today } = require('../lib/dates');
+const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
+const { managedFiles, globalConfigFiles, onlyScaffoldFiles, readableReadme } = require('./sync');
+const { expired, DEFAULT_DAYS } = require('./prune');
 const { git, publicIgnored } = require('../lib/git-ignore');
 
-// Collect problems with the nearest .ai/ tree (read-only). Returns string[].
+// A problem is { text, fix }; fix says what repairs it and so which hint is shown:
+// 'sync' | 'git' | 'index' | 'hand' (no hint: the text says what to do).
+const problem = (fix) => (text) => ({ text, fix });
+
+// What can't be read is skipped, never a crash.
+function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } }
+function readDir(dir) { try { return fs.readdirSync(dir); } catch { return []; } }
+
+// Collect problems with the nearest .ai/ tree (read-only).
 function diagnose(aiDir) {
   const problems = [];
+  const sync = (text) => problems.push({ text, fix: 'sync' });
+  const hand = (text) => problems.push({ text, fix: 'hand' });
   const has = (p) => fs.existsSync(path.join(aiDir, p));
 
   // 1. Missing canonical folders.
-  for (const f of FOLDERS) if (!has(f)) problems.push(`missing folder: ${f}/`);
+  for (const f of FOLDERS) if (!has(f)) sync(`missing folder: ${f}/`);
 
   // 2. .gitignore + its _* local-prefix rule.
   if (!has('.gitignore')) {
-    problems.push('missing .ai/.gitignore');
+    sync('missing .ai/.gitignore');
   } else {
-    const lines = fs.readFileSync(path.join(aiDir, '.gitignore'), 'utf8').split(/\r?\n/);
-    if (!lines.some((l) => l.trim() === '_*')) problems.push('.ai/.gitignore is missing the _* local-prefix rule');
+    const text = readText(path.join(aiDir, '.gitignore'));
+    if (text !== null && !text.split(/\r?\n/).some((l) => l.trim() === '_*')) {
+      hand('.ai/.gitignore is missing the _* local-prefix rule — add the line by hand'); // sync never edits it
+    }
   }
 
   // 3. context/ contents should be gitignored.
   if (has('context') && !has(path.join('context', '.gitignore'))) {
-    problems.push('context/ has no .gitignore (its contents should be ignored)');
+    sync('context/ has no .gitignore (its contents should be ignored)');
   }
 
   // 4. Missing per-folder READMEs.
   for (const f of FOLDERS) {
-    if (has(f) && !has(path.join(f, 'README.md'))) problems.push(`missing README: ${f}/README.md`);
+    if (has(f) && !has(path.join(f, 'README.md'))) sync(`missing README: ${f}/README.md`);
   }
 
   // 5. Stale non-canonical folders (sync-removable candidates).
-  for (const name of fs.readdirSync(aiDir)) {
+  for (const name of readDir(aiDir)) {
     const full = path.join(aiDir, name);
     let isDir = false;
     try { isDir = fs.statSync(full).isDirectory(); } catch { /* dangling symlink */ }
     if (!isDir) continue;
     if (name.startsWith('_') || isCanonical(name) || name === '.ai') continue;
-    const entries = fs.readdirSync(full);
-    if (entries.every((e) => e === 'README.md' || e === '.gitignore')) {
-      problems.push(`stale folder (sync-removable): ${name}/`);
-    }
+    let removable = false;
+    try { removable = onlyScaffoldFiles(full) && readableReadme(full); } catch { /* unreadable */ }
+    if (removable) sync(`stale folder (sync-removable): ${name}/`);
   }
 
   // 6. A nested .ai/.ai — a dir from running init/sync inside the layer (pre-1.1.2), or a stray file.
   if (has('.ai')) {
-    problems.push(fs.statSync(path.join(aiDir, '.ai')).isDirectory()
+    hand(fs.statSync(path.join(aiDir, '.ai')).isDirectory()
       ? 'nested .ai/.ai/ found — likely from running init/sync inside .ai/; move its contents up and remove it'
       : 'stray file .ai/.ai inside the layer — remove it');
   }
@@ -81,37 +98,39 @@ function plansOnlyProblem(aiDir, info) {
 
 // Index health for every indexed folder of the layer (README.md only; _README.md
 // is private and not audited). Problems break the committed-index promise;
-// warnings are unfinished work.
+// todo is unfinished work.
 function diagnoseIndexes(aiDir) {
-  const problems = [], warnings = [];
-  let unlisted = 0;
+  const problems = [], todo = [];
+  const hand = (text) => problems.push({ text, fix: 'hand' });
+  const row = (text) => problems.push({ text, fix: 'index' });
   const names = [...FOLDERS, ...OPTIONAL_FOLDERS].filter((f) => !UNINDEXED.includes(f));
   for (const f of names) {
     const dir = path.join(aiDir, f);
     const readme = path.join(dir, 'README.md');
-    if (!fs.existsSync(readme) || !fs.statSync(dir).isDirectory()) continue;
+    const raw = readText(readme);
+    if (raw === null) continue;
+    let pub;
+    try { ({ pub } = idx.listEntries(dir)); } catch { continue; } // unreadable folder
     const rel = `${f}/README.md`;
-    const text = fs.readFileSync(readme, 'utf8').replace(/\r\n/g, '\n');
+    const text = raw.replace(/\r\n/g, '\n');
     const scan = markers.scanBlocks(text, FOLDER_BEGIN, FOLDER_END);
     if (scan.status === 'malformed') {
-      problems.push(`${rel} has an incomplete or malformed .ai-folder block — fix it by hand`);
+      hand(`${rel} has an incomplete or malformed .ai-folder block — fix it by hand`);
     }
     if (scan.status === 'ok' && scan.blocks > 1) {
-      problems.push(`${scan.blocks} managed blocks in ${rel} — remove the extras by hand`);
+      hand(`${scan.blocks} managed blocks in ${rel} — remove the extras by hand`);
     }
-    const { pub } = idx.listEntries(dir);
     const a = idx.auditIndex({
       text, entries: pub, ignored: publicIgnored(dir, pub).ignored, isPublic: true,
       exists: (top) => fs.existsSync(path.join(dir, top)),
     });
-    for (const r of a.privateEntries) problems.push(`private entry in public index: ${r} (${rel})`);
-    for (const r of a.stale) problems.push(`stale index entry: ${r} (${rel})`);
-    for (const r of a.linkedIgnored) problems.push(`linked entry is gitignored: ${r} (${rel})`);
-    if (a.todo) warnings.push(`${a.todo} TODO: describe row(s) in ${rel}`);
-    for (const m of a.missing) warnings.push(`unlisted in index: ${f}/${m}`);
-    unlisted += a.missing.length;
+    for (const r of a.privateEntries) row(`private entry in public index: ${r} (${rel})`);
+    for (const r of a.stale) row(`stale index entry: ${r} (${rel})`);
+    for (const r of a.linkedIgnored) row(`linked entry is gitignored: ${r} (${rel})`);
+    if (a.todo) todo.push(`${a.todo} TODO: describe row(s) in ${rel}`);
+    if (a.missing.length) todo.push(`${a.missing.length} unlisted file(s) in ${f}/ — run 'dot-ai index'`);
   }
-  return { problems, warnings, unlisted };
+  return { problems, todo };
 }
 
 // Files that sit in _incoming/ without being something the user dropped there.
@@ -119,50 +138,182 @@ const NOT_WAITING = ['README.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.md'];
 
 // Top-level entries waiting in _incoming/; 0 if missing, not a folder, or unreadable.
 function incomingWaiting(aiDir) {
-  let entries;
-  try { entries = fs.readdirSync(path.join(aiDir, INCOMING)); } catch { return 0; }
-  return entries.filter((e) => !e.startsWith('.') && !NOT_WAITING.includes(e)).length;
+  return readDir(path.join(aiDir, INCOMING)).filter((e) => !e.startsWith('.') && !NOT_WAITING.includes(e)).length;
 }
 
-// opts: { cwd }
-function run(opts) {
+// How one managed file (see sync.managedFiles) compares with what this version
+// ships: { state: 'current' | 'old' | 'newer' | 'malformed' | 'none', version }.
+function ruleState(m) {
+  const text = readText(m.file);
+  if (text === null) return { state: 'none' };
+  const { status } = markers.scanBlocks(text, m.begin, m.end);
+  if (status === 'malformed') return { state: 'malformed' };
+  if (status === 'none') { // sync migrates an unmodified v1.0.0 README; any other is the user's
+    const legacy = m.folder && m.refreshed && legacyText(m.folder);
+    return { state: legacy && text.replace(/\r\n/g, '\n').startsWith(legacy) ? 'old' : 'none' };
+  }
+  const version = blockVersion(text, m.begin, m.end);
+  const order = compareVersions(version, m.shipped);
+  if (order > 0) return { state: 'newer', version };
+  return { state: order < 0 && m.refreshed ? 'old' : 'current' };
+}
+
+// Drop files that are links to one already listed (AGENTS.md -> CLAUDE.md).
+function distinct(files) {
+  const seen = new Set();
+  return files.filter(({ file }) => {
+    let real;
+    try { real = fs.realpathSync(file); } catch { return false; }
+    return !seen.has(real) && Boolean(seen.add(real));
+  });
+}
+
+const malformedLine = (name) => `${name} has an incomplete or malformed convention block — fix it by hand`;
+
+// One line for all newer files, naming the highest version; [] if there are none.
+function newerLines(states) {
+  const versions = states.filter((s) => s.state === 'newer').map((s) => s.version).sort(compareVersions);
+  return versions.length ? [`newer rules (${versions.pop()}) than this dot-ai — upgrade dot-ai`] : [];
+}
+
+const conventionBlock = (instructionsPath) => buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
+
+// State of a project's managed blocks: { rules, todo }. syncCmd is the command
+// to suggest, with its location if that isn't the current folder.
+function projectRules(root, { templateAiDir, instructionsPath }, syncCmd) {
+  const files = distinct(managedFiles(root, conventionBlock(instructionsPath), templateAiDir))
+    .map((m) => ({ ...m, ...ruleState(m) }));
+  const is = (state) => files.filter((f) => f.state === state);
+  const todo = is('malformed').filter((f) => !f.folder).map((f) => malformedLine(path.basename(f.file)));
+  if (is('newer').length) return { rules: 'newer', todo: [...newerLines(files), ...todo] }; // sync would refuse
+  const old = is('old');
+  if (old.length) {
+    const readmes = old.filter((f) => f.folder).length;
+    const what = old.filter((f) => !f.folder).map((f) => path.basename(f.file));
+    if (readmes) what.push(`${readmes} folder README(s)`);
+    todo.unshift(`rules are out of date: ${what.join(', ')} — run ${syncCmd}`);
+  }
+  return { rules: old.length ? 'old' : is('current').length ? 'current' : 'none', todo };
+}
+
+// To-do lines for the user-level config files.
+function globalRules({ instructionsPath }) {
+  const shipped = blockVersion(conventionBlock(instructionsPath), BEGIN, END);
+  const files = distinct(globalConfigFiles().map((file) => ({ file })))
+    .map(({ file }) => ({ file, ...ruleState({ file, begin: BEGIN, end: END, shipped, folder: null, refreshed: true }) }));
+  const lines = newerLines(files);
+  for (const { file, state } of files) {
+    if (state === 'old') lines.push(`global rules are out of date: ${file} — run 'dot-ai sync --global'`);
+    if (state === 'malformed') lines.push(malformedLine(file));
+  }
+  return lines;
+}
+
+// Where the .ai/ that was found is, seen from the current folder:
+//   here       in it
+//   subfolder  above it, in the same project
+//   new-repo   above it, but outside the git repo (`repo`) the current folder is in
+//   unclear    above it, with no git repo to tell a subfolder from a new project
+function locate(cwd, aiDir) {
+  const root = path.dirname(aiDir);
+  const hasGit = (dir) => fs.existsSync(path.join(dir, '.git')); // a folder, or a file (worktree, submodule)
+  let dir = path.resolve(cwd);
+  if (dir === root) return { place: 'here' };
+  if (dir === aiDir || dir.startsWith(aiDir + path.sep)) return { place: 'subfolder' };
+  for (; dir !== root; dir = path.dirname(dir)) if (hasGit(dir)) return { place: 'new-repo', repo: dir };
+  for (;; dir = path.dirname(dir)) {
+    if (hasGit(dir)) return { place: 'subfolder' };
+    if (dir === path.dirname(dir)) return { place: 'unclear' };
+  }
+}
+
+function placeInfo({ place, repo }, aiDir) {
+  if (place === 'here') return [];
+  const lines = [`showing results for ${aiDir}`];
+  if (place === 'new-repo') lines.unshift(`this repo has no .ai/ of its own — run 'dot-ai init' in ${repo} to add one`);
+  if (place === 'unclear') lines.unshift("no .ai/ in this folder — run 'dot-ai init' here if it is a new project");
+  return lines;
+}
+
+// The sync command to suggest. sync works in the current folder, so elsewhere it
+// needs a location; in another repo that stays vague, since init there comes first.
+function syncCommand(place, aiDir) {
+  if (place === 'here') return "'dot-ai sync'";
+  return place === 'new-repo' ? "'dot-ai sync' there" : `'dot-ai sync' in ${path.dirname(aiDir)}`;
+}
+
+function housekeeping(aiDir) {
+  const now = today();
+  const todo = [];
+  let past = 0;
+  try { past = expired(path.join(aiDir, 'archive'), DEFAULT_DAYS, now).length; } catch { /* missing, unreadable */ }
+  if (past) todo.push(`${past} archive file(s) past ${DEFAULT_DAYS} days — run 'dot-ai prune' to preview`);
+  const lessons = oldLessons(aiDir, now);
+  if (lessons) todo.push(`${lessons} lesson(s) older than ${LESSON_DAYS} days — promote or delete`);
+  return todo;
+}
+
+// Everything doctor knows about the project `cwd` is in, without printing or
+// exiting; null if there is no .ai/ at or above it. Problems are faults, todo is
+// unfinished work, info is neither. Global config files are not covered (globalRules).
+// opts: { cwd, templateAiDir, instructionsPath }
+function inspect(opts) {
   const { cwd } = opts;
   const aiDir = findRoot(cwd);
-  if (!aiDir) { console.error('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
+  if (!aiDir) return null;
 
   const chain = cascadeChain(cwd);
   const layers = chain.includes(aiDir) ? chain : [aiDir, ...chain];
   const strays = layers.map((ai) => ({ ai, info: plansOnly(ai) })).filter((s) => s.info);
-  const nearestStray = strays.some((s) => s.ai === aiDir);
-  const problems = nearestStray ? [] : diagnose(aiDir);
-  const ignore = nearestStray ? { problems: [], notes: [] } : diagnoseIgnore(aiDir);
-  const indexes = nearestStray ? { problems: [], warnings: [], unlisted: 0 } : diagnoseIndexes(aiDir);
-  problems.push(...ignore.problems, ...indexes.problems);
-  problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)));
-  console.error(`dot-ai doctor — ${path.relative(cwd, aiDir) || '.ai'}`);
+  const location = locate(cwd, aiDir);
+  const { place } = location;
+  const result = { aiDir, chain, problems: [], info: placeInfo(location, aiDir), todo: [], rules: 'none', place };
+
+  if (!strays.some((s) => s.ai === aiDir)) { // a plans-only layer has no scaffold to check
+    const ignore = diagnoseIgnore(aiDir);
+    const indexes = diagnoseIndexes(aiDir);
+    const project = projectRules(path.dirname(aiDir), opts, syncCommand(place, aiDir));
+    const waiting = incomingWaiting(aiDir);
+    result.rules = project.rules;
+    result.info.push(...ignore.notes);
+    result.todo.push(...project.todo, ...housekeeping(aiDir), ...indexes.todo);
+    if (waiting) result.todo.push(`${waiting} item(s) waiting in ${INCOMING}/`);
+    result.problems.push(...diagnose(aiDir), ...ignore.problems.map(problem('git')), ...indexes.problems);
+  }
+  result.problems.push(...strays.map((s) => plansOnlyProblem(s.ai, s.info)).map(problem('hand')));
+  return result;
+}
+
+// One hint per kind of fix the problems need.
+function hints({ problems, place, aiDir }) {
+  const text = {
+    sync: `Run ${syncCommand(place, aiDir)} to restore folders, READMEs, and the .gitignore rule.`,
+    git: "Ignore problems above need a git fix (e.g. 'git rm --cached <path>').",
+    index: "Fix those rows in the README named above; sync doesn't change index rows.",
+  };
+  return Object.keys(text).filter((fix) => problems.some((p) => p.fix === fix)).map((fix) => text[fix]);
+}
+
+// opts: { cwd, templateAiDir, instructionsPath }
+function run(opts) {
+  const result = inspect(opts);
+  if (!result) { console.error('doctor: no .ai/ directory found at or above the current directory.'); process.exit(2); }
+  const { aiDir, chain, problems, info } = result;
+  const todo = [...new Set([...result.todo, ...globalRules(opts)])]; // project and global can both say "upgrade"
+
+  console.error(`dot-ai doctor — ${path.relative(opts.cwd, aiDir) || '.ai'}`);
   if (chain.length > 1) {
     console.error('  cascade (broad → specific):');
     [...chain].reverse().forEach((ai) => console.error(`    - ${ai}`));
   }
-  for (const n of ignore.notes) console.error(`  · ${n}`);
-  for (const w of indexes.warnings) console.error(`  · ${w}`);
-  const waiting = incomingWaiting(aiDir);
-  if (waiting) console.error(`  · ${waiting} item(s) waiting in ${INCOMING}/`);
+  for (const line of [...info, ...todo]) console.error(`  · ${line}`);
   if (problems.length === 0) {
-    console.error('  ✓ no problems found');
-    if (indexes.unlisted) console.error("  Run 'dot-ai index' to add missing rows.");
+    console.error(todo.length ? `  ✓ structure is fine — ${todo.length} thing(s) to tidy up` : '  ✓ no problems found');
     process.exit(0);
   }
-  for (const p of problems) console.error(`  ✗ ${p}`);
-  if (problems.length === strays.length) { // plans-only layers only: sync can't help
-    console.error(`\n${problems.length} problem(s) found.`);
-    process.exit(1);
-  }
-  const hint = ignore.problems.length
-    ? "Run 'dot-ai sync' to restore folders, READMEs, and the .gitignore rule; ignore problems above need a git fix (e.g. 'git rm --cached <path>')."
-    : "Run 'dot-ai sync' to restore folders, READMEs, and the .gitignore rule.";
-  console.error(`\n${problems.length} problem(s) found. ${hint}`);
-  if (indexes.unlisted) console.error("  Run 'dot-ai index' to add missing rows.");
+  for (const p of problems) console.error(`  ✗ ${p.text}`);
+  console.error(`\n${problems.length} problem(s) found.`);
+  for (const h of hints(result)) console.error(`  ${h}`);
   process.exit(1);
 }
 
@@ -172,7 +323,7 @@ function run(opts) {
 // differ whenever there is no repo, a later line in .ai/.gitignore negates the
 // rule, or a _-prefixed file was force-added before the rule existed.
 //
-// Returns { problems, notes }: `notes` are states worth reporting that are not
+// Returns { problems: string[], notes: string[] }: `notes` are states worth reporting that are not
 // faults (no repo, no git), `problems` are cases where the promise is broken.
 function diagnoseIgnore(aiDir) {
   const problems = [];
@@ -232,4 +383,4 @@ function diagnoseIgnore(aiDir) {
   return { problems, notes };
 }
 
-module.exports = { run, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes, incomingWaiting };
+module.exports = { run, inspect, globalRules, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes, incomingWaiting };

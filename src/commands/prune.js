@@ -8,6 +8,14 @@ const { today, daysBetween } = require('../lib/dates');
 const DATED = /^_?(\d{4}-\d{2}-\d{2})_/;
 const DEFAULT_DAYS = 90;
 
+// The dated entries of an archive/ folder older than `days`, except _retain ones.
+function expired(archiveDir, days, now) {
+  return fs.readdirSync(archiveDir)
+    .filter((name) => DATED.test(name) && !name.includes('_retain'))
+    .map((name) => ({ name, age: daysBetween(now, DATED.exec(name)[1]) }))
+    .filter((e) => e.age > days); // an impossible date has age NaN: never expired
+}
+
 // opts: { cwd, force, days, dry }  — prune is dry unless force is set.
 function run(opts) {
   const { cwd, force } = opts;
@@ -18,15 +26,8 @@ function run(opts) {
   const archiveDir = path.join(aiDir, 'archive');
   if (!fs.existsSync(archiveDir)) { console.error('prune: no archive/ directory; nothing to do.'); return; }
 
-  const now = today();
   let count = 0;
-  for (const name of fs.readdirSync(archiveDir)) {
-    if (name === 'README.md') continue;
-    const m = DATED.exec(name);
-    if (!m) continue;                       // undated -> ignore
-    if (name.includes('_retain')) continue; // exempt
-    const age = daysBetween(now, m[1]);
-    if (age <= days) continue;              // within retention window -> keep
+  for (const { name, age } of expired(archiveDir, days, today())) {
     const full = path.join(archiveDir, name);
     if (!force) { console.error(`  would prune (${age}d old): ${name}`); count++; continue; }
     fs.rmSync(full, { recursive: true, force: true });
@@ -38,4 +39,4 @@ function run(opts) {
   else console.error('Nothing to prune.');
 }
 
-module.exports = { run, DATED, DEFAULT_DAYS };
+module.exports = { run, expired, DATED, DEFAULT_DAYS };

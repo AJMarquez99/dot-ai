@@ -76,5 +76,17 @@ check('prune --force handles private names, old and new form', () => {
   assert.ok(exists(archiveDir(d), '_undated.md'), 'private undated -> kept');
 });
 
+const pruneCmd = require('../src/commands/prune');
+d = seed();
+put(d, '2026-99-99_not-a-date.md');
+check('expired lists what prune would delete, with ages', () => {
+  assert.deepStrictEqual(pruneCmd.expired(archiveDir(d), 90, '2026-06-14').sort((a, b) => b.age - a.age),
+    [{ name: '2026-03-14_old.md', age: 92 }, { name: '2026-03-15_edge91.md', age: 91 }]);
+});
+check('prune --force keeps a name whose date is not a real one', () => {
+  prune(d, ['--force']);
+  assert.ok(exists(archiveDir(d), '2026-99-99_not-a-date.md'));
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nPRUNE OK');
 process.exit(failures ? 1 : 0);

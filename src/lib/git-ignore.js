@@ -2,11 +2,12 @@
 'use strict';
 const { spawnSync } = require('child_process');
 
-// Run git, tolerating its absence. status null means git could not be executed.
-function git(args, cwd, input) {
+// Run git, tolerating its absence. status null means git could not be executed,
+// or took longer than `timeout` ms (default: no limit).
+function git(args, cwd, input, timeout) {
   // C locale: git translates its messages, and doctor matches one.
   const r = spawnSync('git', args, {
-    cwd, encoding: 'utf8', input, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' },
+    cwd, encoding: 'utf8', input, timeout, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' },
   });
   if (r.error) return { ok: false, status: null, out: '', err: '' };
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
