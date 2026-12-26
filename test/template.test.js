@@ -43,6 +43,16 @@ check('templates/folder-README.md has exactly one BEGIN and one END marker', () 
   assert.strictEqual(t.split(fr.FOLDER_BEGIN).length - 1, 1);
   assert.strictEqual(t.split(fr.FOLDER_END).length - 1, 1);
 });
+check('_incoming/README.md is one marked block with no index', () => {
+  const t = read('_incoming', 'README.md');
+  assert.strictEqual(t.split(fr.FOLDER_BEGIN).length - 1, 1);
+  assert.strictEqual(t.split(fr.FOLDER_END).length - 1, 1);
+  assert.ok(t.includes('<!-- dot-ai:_incoming -->'));
+  assert.ok(!t.includes('## Index'));
+});
+check('_incoming/gitignore ignores everything', () => {
+  assert.strictEqual(read('_incoming', 'gitignore'), '*\n');
+});
 check('templates/README.md indexes folder-README.md', () => {
   assert.ok(read('templates', 'README.md').includes('| [folder-README.md](folder-README.md) |'));
 });

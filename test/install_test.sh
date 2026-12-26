@@ -597,6 +597,82 @@ template_ignore_naming_case() {
   pass "template ships undotted gitignore files"
 }
 
+# .ai/_incoming/ is scaffolded once; a second run adds and changes nothing.
+incoming_fresh_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); cd "$work"
+  $runner --no-md >/dev/null 2>&1
+  [ -f .ai/_incoming/README.md ] || fail "$name: .ai/_incoming/README.md not created"
+  [ -f .ai/_incoming/.gitignore ] || fail "$name: .ai/_incoming/.gitignore not created"
+  [ -e .ai/_incoming/gitignore ] && fail "$name: undotted .ai/_incoming/gitignore leaked"
+  cp -R .ai/_incoming before
+  out=$($runner --no-md 2>&1) || fail "$name: second run exited non-zero"
+  [ "$(printf '%s\n' "$out" | grep -F '_incoming')" = "  skip (exists): .ai/_incoming" ] \
+    || fail "$name: second run did not print exactly one _incoming skip line"
+  diff -r before .ai/_incoming || fail "$name: second run changed .ai/_incoming"
+  cd /; rm -rf "$work"
+  pass "$name (incoming fresh)"
+}
+
+# An existing .ai/_incoming of any kind is never added to or changed.
+incoming_existing_case() {
+  name="$1"; shift; runner="$1"; shift
+  for kind in empty data readme file dangling; do
+    work=$(mktemp -d); cd "$work"; mkdir .ai
+    case "$kind" in
+      empty) mkdir .ai/_incoming ;;
+      data) mkdir .ai/_incoming; printf 'a,b\n' > .ai/_incoming/data.csv ;;
+      readme) mkdir .ai/_incoming; printf '# mine\n' > .ai/_incoming/README.md ;;
+      file) printf 'mine\n' > .ai/_incoming ;;
+      dangling) ln -s "$work/nowhere" .ai/_incoming ;;
+    esac
+    [ "$kind" = dangling ] || cp -R .ai/_incoming before
+    out=$($runner --no-md 2>&1) || fail "$name: existing $kind: exited non-zero: $out"
+    [ "$(printf '%s\n' "$out" | grep -F '_incoming')" = "  skip (exists): .ai/_incoming" ] \
+      || fail "$name: existing $kind: did not print exactly one _incoming skip line"
+    if [ "$kind" = dangling ]; then
+      [ "$(readlink .ai/_incoming)" = "$work/nowhere" ] || fail "$name: dangling symlink changed"
+      [ -e "$work/nowhere" ] && fail "$name: created the dangling symlink target"
+    else
+      diff -r before .ai/_incoming || fail "$name: existing $kind was changed"
+    fi
+    cd /; rm -rf "$work"
+  done
+  pass "$name (incoming existing)"
+}
+
+incoming_dryrun_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); cd "$work"
+  out=$($runner --no-md --dry-run 2>&1) || fail "$name: --dry-run exited non-zero"
+  printf '%s\n' "$out" | grep -qxF '  would add: .ai/_incoming/README.md' \
+    || fail "$name: dry-run did not preview _incoming/README.md"
+  printf '%s\n' "$out" | grep -qxF '  would add: .ai/_incoming/.gitignore' \
+    || fail "$name: dry-run did not preview _incoming/.gitignore"
+  [ -e .ai ] && fail "$name: --dry-run wrote files"
+  mkdir -p .ai/_incoming
+  out=$($runner --no-md --dry-run 2>&1) || fail "$name: --dry-run (existing) exited non-zero"
+  [ "$(printf '%s\n' "$out" | grep -F '_incoming')" = "  skip (exists): .ai/_incoming" ] \
+    || fail "$name: dry-run on existing folder did not print only the skip line"
+  [ -z "$(ls -A .ai/_incoming)" ] || fail "$name: --dry-run wrote into existing _incoming"
+  cd /; rm -rf "$work"
+  pass "$name (incoming dry-run)"
+}
+
+# Dropped files stay out of git even when .ai/.gitignore lacks the _* rule.
+incoming_ignored_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); cd "$work"
+  git init -q .
+  mkdir .ai; printf '# none\n' > .ai/.gitignore
+  $runner --no-md >/dev/null 2>&1
+  printf 'a,b\n' > .ai/_incoming/data.csv
+  git -c core.excludesFile=/dev/null check-ignore -q .ai/_incoming/data.csv \
+    || fail "$name: .ai/_incoming/data.csv is not ignored"
+  cd /; rm -rf "$work"
+  pass "$name (incoming ignored)"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -661,4 +737,12 @@ inside_ai_case "install.sh" "sh $REPO_ROOT/install.sh"
 inside_ai_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 inside_ai_symlink_case "install.sh" "sh $REPO_ROOT/install.sh"
 inside_ai_symlink_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+incoming_fresh_case "install.sh" "sh $REPO_ROOT/install.sh"
+incoming_fresh_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+incoming_existing_case "install.sh" "sh $REPO_ROOT/install.sh"
+incoming_existing_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+incoming_dryrun_case "install.sh" "sh $REPO_ROOT/install.sh"
+incoming_dryrun_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+incoming_ignored_case "install.sh" "sh $REPO_ROOT/install.sh"
+incoming_ignored_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 printf 'ALL PASS\n'

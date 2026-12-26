@@ -234,5 +234,57 @@ for (const args of [['sync'], ['init', '--no-md'], ['--no-md']]) {
   });
 }
 
+// _incoming/ is create-once: sync never adds to or changes an existing one, except
+// the managed block of a README carrying the dot-ai:_incoming marker.
+const incoming = (dir, ...p) => path.join(dir, '.ai', '_incoming', ...p);
+const sync = (cwd) => spawnSync(process.execPath, [CLI, 'sync'], { cwd, encoding: 'utf8' });
+
+d = tmp();
+runSync(d);
+runSync(d);
+check('two syncs keep an _incoming/ holding only scaffold files', () => {
+  assert.ok(exists(incoming(d, 'README.md')) && exists(incoming(d, '.gitignore')));
+});
+
+d = tmp();
+fs.mkdirSync(incoming(d), { recursive: true });
+fs.writeFileSync(incoming(d, 'data.csv'), 'a,b\n');
+runSync(d);
+check('sync leaves an existing _incoming/ with only data.csv unchanged', () => {
+  assert.deepStrictEqual(fs.readdirSync(incoming(d)), ['data.csv']);
+  assert.strictEqual(fs.readFileSync(incoming(d, 'data.csv'), 'utf8'), 'a,b\n');
+});
+
+d = tmp();
+const userReadme = fs.readFileSync(path.join(TPL_DIR, 'templates', 'folder-README.md'), 'utf8')
+  .replace(/^# .*$/m, '# _incoming/');
+fs.mkdirSync(incoming(d), { recursive: true });
+fs.writeFileSync(incoming(d, 'README.md'), userReadme);
+const resUser = sync(d);
+check('sync leaves an unmarked _incoming/README.md alone and silent', () => {
+  assert.strictEqual(resUser.status, 0, resUser.stderr);
+  assert.strictEqual(fs.readFileSync(incoming(d, 'README.md'), 'utf8'), userReadme);
+  assert.ok(!/(customized README|README block).*_incoming/.test(resUser.stderr), resUser.stderr);
+});
+
+d = tmp();
+runSync(d);
+const shipped = fs.readFileSync(path.join(TPL_DIR, '_incoming', 'README.md'), 'utf8');
+fs.writeFileSync(incoming(d, 'README.md'), shipped.replace('A holding area', 'STALE'));
+runSync(d);
+check('sync refreshes a stale marked _incoming/README.md', () => {
+  assert.strictEqual(fs.readFileSync(incoming(d, 'README.md'), 'utf8'), shipped);
+});
+
+d = tmp();
+fs.mkdirSync(path.join(d, '.ai'));
+fs.symlinkSync(path.join(d, 'nowhere'), incoming(d));
+const resDangling = sync(d);
+check('sync leaves a dangling _incoming symlink alone', () => {
+  assert.strictEqual(resDangling.status, 0, resDangling.stderr);
+  assert.strictEqual(fs.readlinkSync(incoming(d)), path.join(d, 'nowhere'));
+  assert.ok(!exists(d, 'nowhere'));
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nSYNC OK');
 process.exit(failures ? 1 : 0);

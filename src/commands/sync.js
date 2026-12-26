@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { copyTree } = require('../lib/scaffold');
-const { isCanonical } = require('../lib/structure');
+const { isCanonical, INCOMING } = require('../lib/structure');
 const { BEGIN, END, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
 const { refreshReadme } = require('../lib/folder-readme');
 
@@ -20,8 +20,8 @@ function pruneStaleFolders(aiDir, dry) {
   if (!fs.existsSync(aiDir)) return;
   for (const name of fs.readdirSync(aiDir)) {
     const full = path.join(aiDir, name);
+    if (name.startsWith('_')) continue;          // user-owned; before stat (may be a dangling link)
     if (!fs.statSync(full).isDirectory()) continue;
-    if (name.startsWith('_')) continue;          // user-owned
     if (isCanonical(name)) continue;             // template-defined
     if (!onlyScaffoldFiles(full)) continue;      // has user content
     if (dry) { console.error(`  would remove stale folder: ${name}`); continue; }
@@ -38,6 +38,13 @@ function resyncBlock(file, block, dry) {
   inject(file, block, dry);                 // delegates the BEGIN..END replace to wiring.inject
 }
 
+// A user's own _incoming/README.md is left alone; only one carrying our marker is managed.
+const INCOMING_MARKER = '<!-- dot-ai:_incoming -->';
+function isManagedIncoming(readme) {
+  return fs.existsSync(readme)
+    && fs.readFileSync(readme, 'utf8').split('\n').some((l) => l.trim() === INCOMING_MARKER);
+}
+
 // Refresh the .ai-folder block in each existing folder README from the template
 // (migrating unmodified v1.0.0 READMEs; customized ones are reported and skipped).
 function refreshFolderReadmes(templateAiDir, aiDir, dry) {
@@ -45,7 +52,9 @@ function refreshFolderReadmes(templateAiDir, aiDir, dry) {
     if (!entry.isDirectory()) continue;
     const tpl = path.join(templateAiDir, entry.name, 'README.md');
     if (!fs.existsSync(tpl)) continue;
-    refreshReadme(path.join(aiDir, entry.name, 'README.md'), tpl, entry.name, dry);
+    const readme = path.join(aiDir, entry.name, 'README.md');
+    if (entry.name === INCOMING && !isManagedIncoming(readme)) continue;
+    refreshReadme(readme, tpl, entry.name, dry);
   }
 }
 
@@ -55,7 +64,7 @@ function run(opts) {
   const aiDir = path.join(cwd, '.ai');
 
   console.error('Syncing .ai/ scaffold…');
-  copyTree(templateAiDir, aiDir, dry);     // additive
+  copyTree(templateAiDir, aiDir, dry, [INCOMING]); // additive
   refreshFolderReadmes(templateAiDir, aiDir, dry); // managed README blocks
   pruneStaleFolders(aiDir, dry);           // reconcile (safe removals)
 

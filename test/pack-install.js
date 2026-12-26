@@ -27,6 +27,8 @@ try {
   const tdir = path.join(pkgDir, 'template', '.ai');
   ck('installed template ships gitignore (no dot)', fs.existsSync(path.join(tdir, 'gitignore')));
   ck('installed template has no mangled .npmignore', !fs.existsSync(path.join(tdir, '.npmignore')));
+  ck('installed template ships _incoming/gitignore', fs.existsSync(path.join(tdir, '_incoming', 'gitignore')));
+  ck('installed template has no _incoming/.npmignore', !fs.existsSync(path.join(tdir, '_incoming', '.npmignore')));
   const cli = path.join(pkgDir, 'bin', 'cli.js');
   sh(process.execPath, [cli, '--no-md'], { cwd: proj });
   const gi = path.join(proj, '.ai', '.gitignore');
@@ -34,6 +36,8 @@ try {
   ck('.ai/.gitignore contains the _* rule', fs.existsSync(gi) && /(^|\n)_\*/.test(fs.readFileSync(gi, 'utf8')));
   ck('no undotted .ai/gitignore in project', !fs.existsSync(path.join(proj, '.ai', 'gitignore')));
   ck('no .ai/.npmignore in project', !fs.existsSync(path.join(proj, '.ai', '.npmignore')));
+  ck('installed binary writes .ai/_incoming/.gitignore', fs.existsSync(path.join(proj, '.ai', '_incoming', '.gitignore')));
+  ck('installed binary writes .ai/_incoming/README.md', fs.existsSync(path.join(proj, '.ai', '_incoming', 'README.md')));
 } finally {
   try { fs.unlinkSync(tgz); } catch (e) { /* ignore */ }
   try { if (proj) fs.rmSync(proj, { recursive: true, force: true }); } catch (e) { /* ignore */ }
