@@ -791,6 +791,62 @@ links_parity_case() {
   pass "links parity"
 }
 
+# Where the installers write, they write in place: a linked config or settings file
+# stays a link and its target is updated, a file mode stays, and a read-only file
+# fails the run and is left as it was. $PATH gets a mktemp that shows leftovers.
+write_through_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); bin=$(mktemp -d); left=$(mktemp -d); cd "$work"
+  printf '#!/bin/sh\nexec %s "%s/XXXXXX"\n' "$(command -v mktemp)" "$left" > "$bin/mktemp"; chmod +x "$bin/mktemp"
+  old='# t\n<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\nKEEP\n'
+  mkdir shared .claude
+  # shellcheck disable=SC2059  # the text is the format, for its escapes
+  { printf "$old" > CLAUDE.md; printf "$old" > shared/RULES.md; }
+  printf '{ "existingKey": "keep" }\n' > shared/settings.json
+  chmod 644 CLAUDE.md shared/RULES.md shared/settings.json
+  ln -s shared/RULES.md AGENTS.md
+  ln -s ../shared/settings.json .claude/settings.local.json
+  PATH="$bin:$PATH" $runner --claude --codex >/dev/null 2>&1 || fail "$name: linked files: exited non-zero"
+  [ "$(readlink AGENTS.md)" = shared/RULES.md ] || fail "$name: linked AGENTS.md is no longer a link"
+  [ "$(readlink .claude/settings.local.json)" = ../shared/settings.json ] || fail "$name: linked settings are no longer a link"
+  for f in CLAUDE.md shared/RULES.md; do
+    grep -qF 'OLD' "$f" && fail "$name: $f not updated"
+    grep -qxF 'KEEP' "$f" || fail "$name: $f lost its own text"
+  done
+  grep -qF 'existingKey' shared/settings.json || fail "$name: linked settings lost a key"
+  grep -qF '.ai/plans' shared/settings.json || fail "$name: linked settings not updated"
+  for f in CLAUDE.md shared/RULES.md shared/settings.json; do
+    [ "$(find "$f" -perm 644)" = "$f" ] || fail "$name: mode of $f changed"
+  done
+  if [ "$(id -u)" -ne 0 ]; then # root can write to a read-only file
+    # shellcheck disable=SC2059
+    printf "$old" > CLAUDE.md; cp CLAUDE.md before; chmod 444 CLAUDE.md
+    PATH="$bin:$PATH" $runner --claude --no-plans >/dev/null 2>&1 && fail "$name: read-only CLAUDE.md: exited 0"
+    cmp CLAUDE.md before || fail "$name: read-only CLAUDE.md was changed"
+    rm -f CLAUDE.md; cp shared/settings.json before; chmod 444 shared/settings.json
+    PATH="$bin:$PATH" $runner --claude >/dev/null 2>&1 && fail "$name: read-only settings: exited 0"
+    cmp shared/settings.json before || fail "$name: read-only settings were changed"
+  fi
+  [ -z "$(ls -A "$left")" ] || fail "$name: temp files left behind"
+  cd /; rm -rf "$work" "$bin" "$left"
+  pass "$name (writes in place)"
+}
+
+# install.sh removes its temp files when a signal stops it in the middle of a write.
+interrupt_case() {
+  work=$(mktemp -d); bin=$(mktemp -d); left=$(mktemp -d); cd "$work"
+  printf '#!/bin/sh\nexec %s "%s/XXXXXX"\n' "$(command -v mktemp)" "$left" > "$bin/mktemp"
+  # shellcheck disable=SC2016  # $1, $PPID and $@ are for the script being written
+  printf '#!/bin/sh\ncase "$1" in "%s"/*) kill -TERM "$PPID" ;; esac\nexec %s "$@"\n' "$left" "$(command -v cat)" > "$bin/cat"
+  chmod +x "$bin/mktemp" "$bin/cat"
+  printf '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n' > CLAUDE.md
+  rc=0; PATH="$bin:$PATH" sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 143 ] || fail "interrupted install.sh exited $rc, want 143"
+  [ -z "$(ls -A "$left")" ] || fail "interrupted install.sh left temp files behind"
+  cd /; rm -rf "$work" "$bin" "$left"
+  pass "install.sh (interrupted)"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -870,4 +926,7 @@ incoming_ignored_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 links_case "install.sh" "sh $REPO_ROOT/install.sh"
 links_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 links_parity_case
+write_through_case "install.sh" "sh $REPO_ROOT/install.sh"
+write_through_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+interrupt_case
 printf 'ALL PASS\n'

@@ -51,8 +51,18 @@ else
   curl -fsSL "https://github.com/$REPO/archive/refs/heads/$REF.tar.gz" \
     | tar xz -C "$SRC" --strip-components=1
 fi
-cleanup() { [ -n "$CLEANUP" ] && rm -rf "$CLEANUP"; return 0; }
+# The temp files of inject and merge_json, which also remove them when done.
+bf=""; tmp=""
+cleanup() {
+  [ -z "$CLEANUP" ] || rm -rf "$CLEANUP"
+  [ -z "$bf" ] || rm -f "$bf"
+  [ -z "$tmp" ] || rm -f "$tmp"
+}
 trap cleanup EXIT
+# Not every sh runs the EXIT trap when a signal ends it.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Handle --version now that SRC (and its package.json) is resolved.
 VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SRC/package.json" | head -1)
@@ -260,7 +270,9 @@ inject() {
     if [ "$DRY" -eq 1 ]; then
       rm -f "$tmp" "$bf"; log "  would inject convention block -> $target"; return 0
     fi
-    mv "$tmp" "$target"
+    # Not mv: that would replace a linked file, and lose the file's mode.
+    cat "$tmp" > "$target"
+    rm -f "$tmp"
     log "  updated block in: $target"
   else
     if [ "$DRY" -eq 1 ]; then
@@ -307,10 +319,12 @@ merge_json() {
       [ -s "$f" ] || printf '{}\n' > "$f"
       tmp=$(mktemp)
       if jq --arg v "$val" ".$key = \$v" "$f" > "$tmp" 2>/dev/null; then
-        mv "$tmp" "$f"; log "  set $key=$val in: $f"
+        cat "$tmp" > "$f" # in place, as in inject
+        log "  set $key=$val in: $f"
       else
-        rm -f "$tmp"; log "  skip (invalid JSON): $f"
+        log "  skip (invalid JSON): $f"
       fi
+      rm -f "$tmp"
       ;;
     node)
       node - "$f" "$key" "$val" <<'NODE'

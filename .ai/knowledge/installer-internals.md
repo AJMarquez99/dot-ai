@@ -108,6 +108,14 @@ replacement. On success, the block's lines replace each `BEGIN…END` run in pla
 rejoined with `\n`; on structural failure it warns and returns without writing, and a multi-pair file
 gets the same duplicate-block warning as the shell side.
 
+**Writing in place.** Both runners write into the existing file, so a linked config file stays a
+link and its target is updated, a file keeps its mode, and a read-only file fails the run with a
+non-zero exit. In shell that is `cat "$tmp" > "$target"`, never `mv`, which would replace the link and
+leave the temp file's `0600` mode; the `jq` branch of `merge_json` does the same. The temp files are
+removed after each use, and by `cleanup` when a write fails or a signal stops the script (the `HUP`,
+`INT` and `TERM` traps call `exit`, because not every `sh` runs the `EXIT` trap on a signal).
+Guarded by `write_through_case` and `interrupt_case`.
+
 **The newline-separation parity** is the subtle part and has its own regression guard
 (`inject_newline_parity_case`, which diffs the two installers byte-for-byte). The agreed behavior:
 
