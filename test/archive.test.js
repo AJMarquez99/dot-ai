@@ -89,5 +89,59 @@ check('archive refuses a target already inside archive/', () => {
   assert.ok(!r.ok, 'should exit non-zero');
 });
 
+// Private files (any segment under .ai/ starts with _) keep one leading _.
+function place(dir, rel) {
+  const p = path.join(dir, '.ai', rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, 'x\n');
+  return p;
+}
+for (const [src, flags, expected] of [
+  ['plans/_foo.md', [], '_2026-06-14_foo.md'],
+  ['plans/_foo.md', ['--retain'], '_2026-06-14_foo_retain.md'],
+  ['plans/_drafts/foo.md', [], '_2026-06-14_foo.md'],
+  ['plans/foo.md', [], '2026-06-14_foo.md'],
+]) {
+  d = tmp(); scaffold(d);
+  const source = place(d, src);
+  check(`archive ${[src, ...flags].join(' ')} -> ${expected}`, () => {
+    const r = archive(d, [`.ai/${src}`, ...flags]);
+    assert.ok(r.ok, r.stderr);
+    assert.ok(exists(d, '.ai', 'archive', expected), `got: ${fs.readdirSync(path.join(d, '.ai', 'archive'))}`);
+    assert.ok(!fs.existsSync(source), 'source should be gone');
+  });
+}
+
+d = tmp(); scaffold(d);
+const dated = place(d, 'plans/_2026-01-01_foo.md');
+check('archive refuses an already-dated private file', () => {
+  const r = archive(d, ['.ai/plans/_2026-01-01_foo.md']);
+  assert.ok(!r.ok, 'should exit non-zero');
+  assert.ok(fs.existsSync(dated), 'source must remain');
+});
+
+d = tmp(); scaffold(d);
+place(d, 'plans/_dup.md');
+const second = place(d, 'plans/_drafts/dup.md');
+check('archive dry-run and clobber refusal work for private names', () => {
+  assert.ok(archive(d, ['.ai/plans/_dup.md', '--dry-run']).ok);
+  assert.ok(!exists(d, '.ai', 'archive', '_2026-06-14_dup.md'), 'dry-run writes nothing');
+  assert.ok(archive(d, ['.ai/plans/_dup.md']).ok);
+  assert.ok(!archive(d, ['.ai/plans/_drafts/dup.md']).ok, 'should exit non-zero');
+  assert.ok(fs.existsSync(second), 'second source must remain');
+});
+
+// The archived private file must stay ignored by the shipped .ai/.gitignore alone.
+d = tmp(); scaffold(d);
+execFileSync('git', ['init', '-q'], { cwd: d, stdio: 'ignore' });
+place(d, 'plans/_foo.md');
+check('archived private file is still gitignored', () => {
+  const r = archive(d, ['.ai/plans/_foo.md']);
+  assert.ok(r.ok, r.stderr);
+  assert.ok(exists(d, '.ai', 'archive', '_2026-06-14_foo.md'), 'private name expected');
+  execFileSync('git', ['-c', 'core.excludesFile=/dev/null', 'check-ignore', '-q',
+    '.ai/archive/_2026-06-14_foo.md'], { cwd: d, stdio: 'ignore' });
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nARCHIVE OK');
 process.exit(failures ? 1 : 0);

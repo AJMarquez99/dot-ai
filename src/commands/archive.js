@@ -5,7 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { today } = require('../lib/dates');
 
-const DATED = /^\d{4}-\d{2}-\d{2}_/;
+const DATED = /^_?\d{4}-\d{2}-\d{2}_/;
 
 // opts: { cwd, target, retain, dry }
 function run(opts) {
@@ -33,7 +33,9 @@ function run(opts) {
   const base = path.basename(abs);
   if (DATED.test(base)) { console.error(`archive: ${base} already has a YYYY-MM-DD_ prefix.`); process.exit(2); }
 
-  let name = `${today()}_${base}`;
+  // git ignores names starting with _, so a private file must keep a leading one.
+  const isPrivate = rel.split(path.sep).some((s) => s.startsWith('_'));
+  let name = isPrivate ? `_${today()}_${base.replace(/^_/, '')}` : `${today()}_${base}`;
   if (retain) {
     const ext = path.extname(name);
     name = ext ? `${name.slice(0, -ext.length)}_retain${ext}` : `${name}_retain`;

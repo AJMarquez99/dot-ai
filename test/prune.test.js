@@ -64,5 +64,17 @@ check('prune never deletes archive/README.md', () => {
   assert.ok(exists(archiveDir(d), 'README.md'), 'README must survive');
 });
 
+d = tmp(); scaffold(d);
+for (const name of ['_2026-03-14_old.md', '2026-03-14__old.md', '_2026-06-10_fresh.md',
+  '_2026-01-01_keep_retain.md', '_undated.md']) put(d, name);
+check('prune --force handles private names, old and new form', () => {
+  prune(d, ['--force']);
+  assert.ok(!exists(archiveDir(d), '_2026-03-14_old.md'), 'private 92d -> pruned');
+  assert.ok(!exists(archiveDir(d), '2026-03-14__old.md'), 'double-underscore 92d -> pruned');
+  assert.ok(exists(archiveDir(d), '_2026-06-10_fresh.md'), 'private fresh -> kept');
+  assert.ok(exists(archiveDir(d), '_2026-01-01_keep_retain.md'), 'private _retain -> kept');
+  assert.ok(exists(archiveDir(d), '_undated.md'), 'private undated -> kept');
+});
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nPRUNE OK');
 process.exit(failures ? 1 : 0);
