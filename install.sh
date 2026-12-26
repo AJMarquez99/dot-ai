@@ -97,6 +97,13 @@ done
 
 # 1) Copy template/.ai into cwd, never clobbering existing files.
 log "Installing .ai/ scaffold…"
+# _incoming/ is create-once: decide before the loop (the first copied file would
+# otherwise block the second). -L catches a dangling symlink.
+SKIP_INCOMING=0
+if [ -e .ai/_incoming ] || [ -L .ai/_incoming ]; then
+  SKIP_INCOMING=1
+  log "  skip (exists): .ai/_incoming"
+fi
 ( cd "$SRC/template" && find .ai -type f -print ) | while IFS= read -r rel; do
   # npm renames any shipped `.gitignore` to `.npmignore` on install, so the
   # template ships ignore files as `gitignore` (no dot); restore the dot here.
@@ -105,6 +112,9 @@ log "Installing .ai/ scaffold…"
     *) dest="./$rel" ;;
   esac
   disp="${dest#./}"
+  case "$disp" in
+    .ai/_incoming/*) if [ "$SKIP_INCOMING" -eq 1 ]; then continue; fi ;;
+  esac
   if [ -e "$dest" ]; then
     log "  skip (exists): $disp"
   elif [ "$DRY" -eq 1 ]; then

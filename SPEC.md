@@ -24,14 +24,15 @@ See the folder table in [`agent-instructions.md`](./agent-instructions.md#what-e
 Information has a direction of flow. A raw thought lands in `notes/`, graduates into a `plan/`,
 `knowledge/`, a `lesson/`, or a `runbook/`, or is discarded. A `lesson/` hardens into a `guideline/`
 and is deleted. Live working state lives in `context/` and is distilled at the end of work — keepers
-promote up, the rest is thrown away. Nothing is meant to sit still.
+promote up, the rest is thrown away. Nothing is meant to sit still. `notes/` holds thoughts;
+`_incoming/` holds files, a gitignored drop folder that a sorting pass empties.
 
 ## Version control in one test
 
 Is the content regenerable? If a fresh clone could rebuild it from the code and git history, it's
-session state — track the folder, gitignore the contents (this is `context/` only). Everything else
-is human intent or derived truth: commit it. Transient does not mean untracked — `lessons/` and
-`notes/` are committed precisely so they survive a clone.
+session state — track the folder, gitignore the contents (this is `context/` only). Apart from
+`_`-prefixed entries, everything else is human intent or derived truth: commit it. Transient does
+not mean untracked — `lessons/` and `notes/` are committed precisely so they survive a clone.
 
 Public repository? Favor sharing over hiding. The convention assumes `.ai/` is committed and legible
 to anyone who clones the repo, so commit the shareable folders (`knowledge/`, `guidelines/`,

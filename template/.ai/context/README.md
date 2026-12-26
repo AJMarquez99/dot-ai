@@ -11,7 +11,8 @@ Not indexed.
 
 ## Version control
 
-This is the **only** folder whose contents are gitignored by default (see `.gitignore` here).
+This is the **only** tracked folder whose contents are gitignored (see `.gitignore` here);
+`_incoming/` is ignored whole.
 The folder + this README are tracked; the working-state files inside are not. Distill at the end of
 work — promote keepers to `knowledge/` or `lessons/`; the rest is disposable.
 <!-- END .ai-folder -->

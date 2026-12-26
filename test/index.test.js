@@ -439,5 +439,38 @@ check('whole .ai/ gitignored: rows stay links (index is never shared)', () => {
   assert.ok(read(K(d, 'README.md')).includes('| [y.md](y.md) | TODO: describe |'), read(K(d, 'README.md')));
 });
 
+// _incoming/ is a drop folder: never indexed, nothing written
+d = tmp(); scaffold(d);
+const incomingDir = path.join(d, '.ai', '_incoming');
+put(path.join(incomingDir, 'data.csv'));
+const listing = () => fs.readdirSync(incomingDir).sort().map((n) => [n, read(path.join(incomingDir, n))]);
+const untouched = listing();
+for (const args of [['_incoming'], ['_incoming/'], ['_incoming', '--private']]) {
+  check(`index ${args.join(' ')} is refused (exit 2) and writes nothing`, () => {
+    const res = index(d, args);
+    assert.strictEqual(res.code, 2, res.err);
+    assert.ok(res.err.includes('index: _incoming/ is not indexed (drop folder for files).'), res.err);
+    assert.deepStrictEqual(listing(), untouched);
+  });
+}
+
+// Refusals ignore case: macOS and Windows filesystems do.
+d = tmp(); scaffold(d);
+put(path.join(d, '.ai', '_incoming', 'data.csv'));
+const tree = (dir) => fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
+  .map((e) => [e.name, e.isDirectory() ? tree(path.join(dir, e.name)) : read(path.join(dir, e.name))]);
+const pristine = tree(path.join(d, '.ai'));
+for (const [arg, message] of [
+  ['_INCOMING', 'index: _INCOMING/ is not indexed (drop folder for files).'],
+  ['CONTEXT', 'index: CONTEXT/ is not indexed (disposable or date-stamped).'],
+]) {
+  check(`index ${arg} is refused (exit 2) and writes nothing`, () => {
+    const res = index(d, [arg]);
+    assert.strictEqual(res.code, 2, res.err);
+    assert.ok(res.err.includes(message), res.err);
+    assert.deepStrictEqual(tree(path.join(d, '.ai')), pristine);
+  });
+}
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nINDEX OK');
 process.exit(failures ? 1 : 0);

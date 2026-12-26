@@ -2,6 +2,7 @@
 'use strict';
 const path = require('path');
 const { copyTree } = require('../lib/scaffold');
+const { INCOMING } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
 const wire = require('./wire');
 
@@ -13,7 +14,7 @@ function run(opts) {
   const { cwd, templateAiDir, dry, noMd, want } = opts;
 
   console.error('Installing .ai/ scaffold…');
-  copyTree(templateAiDir, path.join(cwd, '.ai'), dry);
+  copyTree(templateAiDir, path.join(cwd, '.ai'), dry, [INCOMING]);
 
   // Heads-up if this new .ai/ nests under an existing ancestor .ai/.
   if (!dry) {

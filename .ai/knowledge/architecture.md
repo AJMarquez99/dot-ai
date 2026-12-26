@@ -15,8 +15,8 @@ itself lives in [`../../SPEC.md`](../../SPEC.md) and the verbatim agent ruleset 
    answers a distinct question (`knowledge/` = what's true, `plans/` = what we intend, `context/` =
    live session state, and so on). The convention is tool-agnostic by design: it's just Markdown in
    your repo, readable by Claude, Gemini, Codex, or a human. The shipped scaffold lives in
-   `template/.ai/` — twelve folders, each with a `README.md` explaining what it answers, plus two
-   ignore files.
+   `template/.ai/` — twelve folders, each with a `README.md` explaining what it answers, plus
+   `_incoming/` (a create-once, gitignored drop folder for files) and three ignore files.
 
 2. **An installer** — a tiny program that scaffolds that directory into a project and wires the
    convention's ruleset into the agent config file(s) the project already uses (`CLAUDE.md`,

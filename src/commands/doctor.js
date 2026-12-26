@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
-const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, isCanonical } = require('../lib/structure');
+const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, isCanonical } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
 const idx = require('../lib/index-section');
 const markers = require('../lib/markers');
@@ -114,6 +114,16 @@ function diagnoseIndexes(aiDir) {
   return { problems, warnings, unlisted };
 }
 
+// Files that sit in _incoming/ without being something the user dropped there.
+const NOT_WAITING = ['README.md', 'CLAUDE.md', 'GEMINI.md', 'AGENTS.md'];
+
+// Top-level entries waiting in _incoming/; 0 if missing, not a folder, or unreadable.
+function incomingWaiting(aiDir) {
+  let entries;
+  try { entries = fs.readdirSync(path.join(aiDir, INCOMING)); } catch { return 0; }
+  return entries.filter((e) => !e.startsWith('.') && !NOT_WAITING.includes(e)).length;
+}
+
 // opts: { cwd }
 function run(opts) {
   const { cwd } = opts;
@@ -136,6 +146,8 @@ function run(opts) {
   }
   for (const n of ignore.notes) console.error(`  · ${n}`);
   for (const w of indexes.warnings) console.error(`  · ${w}`);
+  const waiting = incomingWaiting(aiDir);
+  if (waiting) console.error(`  · ${waiting} item(s) waiting in ${INCOMING}/`);
   if (problems.length === 0) {
     console.error('  ✓ no problems found');
     if (indexes.unlisted) console.error("  Run 'dot-ai index' to add missing rows.");
@@ -220,4 +232,4 @@ function diagnoseIgnore(aiDir) {
   return { problems, notes };
 }
 
-module.exports = { run, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes };
+module.exports = { run, plansOnly, diagnose, diagnoseIgnore, diagnoseIndexes, incomingWaiting };

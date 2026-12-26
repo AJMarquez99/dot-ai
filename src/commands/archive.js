@@ -4,8 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
 const { today } = require('../lib/dates');
+const { classify } = require('../lib/git-ignore');
 
-const DATED = /^\d{4}-\d{2}-\d{2}_/;
+const DATED = /^_?\d{4}-\d{2}-\d{2}_/;
 
 // opts: { cwd, target, retain, dry }
 function run(opts) {
@@ -33,7 +34,11 @@ function run(opts) {
   const base = path.basename(abs);
   if (DATED.test(base)) { console.error(`archive: ${base} already has a YYYY-MM-DD_ prefix.`); process.exit(2); }
 
-  let name = `${today()}_${base}`;
+  // git ignores names starting with _, so a private file must keep (or gain) a leading one.
+  // context/ files are ignored by their folder, which they lose here.
+  const segments = rel.split(path.sep);
+  const isPrivate = segments[0].toLowerCase() === 'context' || segments.some((s) => s.startsWith('_'));
+  let name = isPrivate ? `_${today()}_${base.replace(/^_/, '')}` : `${today()}_${base}`;
   if (retain) {
     const ext = path.extname(name);
     name = ext ? `${name.slice(0, -ext.length)}_retain${ext}` : `${name}_retain`;
@@ -44,6 +49,18 @@ function run(opts) {
   if (fs.existsSync(dest)) {
     console.error(`archive: destination already exists: ${path.relative(cwd, dest) || dest}`);
     process.exit(2);
+  }
+
+  // _incoming/ and context/ ignore their own files, so without the _* rule archiving would expose them.
+  // When git can't answer, carry on.
+  if (isPrivate) {
+    const relDest = path.join('archive', name);
+    const c = classify(aiDir, [rel, relDest]);
+    if (c.git && c.ignored.has(rel) && !c.ignored.has(relDest)) {
+      console.error(`archive: ${show(abs)} is gitignored, but ${show(dest)} would not be. `
+        + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');
+      process.exit(2);
+    }
   }
 
   if (dry) { console.error(`  would archive: ${show(abs)} -> ${show(dest)}`); return; }

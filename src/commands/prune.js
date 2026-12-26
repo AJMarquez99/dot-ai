@@ -5,7 +5,7 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { today, daysBetween } = require('../lib/dates');
 
-const DATED = /^(\d{4}-\d{2}-\d{2})_/;
+const DATED = /^_?(\d{4}-\d{2}-\d{2})_/;
 const DEFAULT_DAYS = 90;
 
 // opts: { cwd, force, days, dry }  — prune is dry unless force is set.
