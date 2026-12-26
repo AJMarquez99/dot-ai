@@ -42,13 +42,12 @@ function git(args, cwd, input, timeout = limits.ms) {
   if (r.error && !(r.error.code === 'EPIPE' && r.status !== null)) {
     const timedOut = r.error.code === 'ETIMEDOUT';
     if (timedOut && timeout >= limits.ms) hung.add(projectOf(cwd));
-    return { ...none, timedOut };
+    return { ...none, timedOut, missing: r.error.code === 'ENOENT' };
   }
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
 }
 
-// Is there a .git at or above `dir`? Then a git that fails there says nothing about
-// whether files are safe. Not opened.
+// Is there a .git at or above `dir`? Not opened.
 function inRepo(dir) {
   let at;
   try { at = fs.realpathSync(dir); } catch { return false; }
@@ -59,6 +58,53 @@ function inRepo(dir) {
 }
 
 const firstLine = (r) => (r.err ? `: ${r.err.split('\n')[0]}` : '');
+
+// What a git call that failed in `dir` says, as { state, reason }: 'missing' (there is no
+// git), 'none' (no repo) or 'unknown'. Only git's own "not a git repository (or any of
+// the parent directories)" without a .git to be seen means no repo. A bad GIT_DIR ("not a
+// git repository: '<path>'"), a refused owner or a corrupt repo leaves open whether files
+// are safe.
+function failure(r, dir, what) {
+  if (r.timedOut) return { state: 'unknown', reason: NO_ANSWER };
+  if (r.missing) return { state: 'missing', reason: 'git could not be run' };
+  if (/not a git repository \(or any (of the )?parent/i.test(r.err) && !inRepo(dir)) return { state: 'none', reason: 'not a git work tree' };
+  return { state: 'unknown', reason: `git ${what} failed${firstLine(r)}` };
+}
+
+// Is `dir` in a work tree? { state: 'repo' }, or as failure() says.
+function repoState(dir) {
+  const r = git(['rev-parse', '--is-inside-work-tree'], dir);
+  if (r.status !== 0) return failure(r, dir, 'rev-parse');
+  return r.out === 'true' ? { state: 'repo' } : { state: 'unknown', reason: 'inside a git folder, not in a work tree' };
+}
+
+// What git's index has under `dir`: { files, links }, sets of paths relative to it, links
+// being submodules, checked out or not. Or { state, reason } as failure() says.
+function indexed(dir) {
+  const r = git(['ls-files', '-s', '-z'], dir);
+  if (r.status !== 0) return failure(r, dir, 'ls-files');
+  const files = new Set(), links = new Set();
+  for (const e of r.out.split('\0').filter(Boolean)) {
+    (e.startsWith('160000 ') ? links : files).add(e.slice(e.indexOf('\t') + 1));
+  }
+  return { files, links };
+}
+
+// Does the repo of `dir` leave the files in its folder `name` alone? So for a submodule,
+// and for another repo as long as nothing in it is tracked: git adds files beside tracked
+// ones whatever .git is there. A .git alone proves nothing, so git has to confirm it.
+function isSeparate(dir, name, index) {
+  if (index.links.has(name)) return true;
+  const full = path.join(dir, name);
+  try { fs.lstatSync(path.join(full, '.git')); } catch { return false; }
+  if ([...index.files, ...index.links].some((f) => f.startsWith(`${name}/`))) return false;
+  const [own, outer] = [full, dir].map((d) => git(['rev-parse', '--show-toplevel', '--absolute-git-dir'], d));
+  if (own.status !== 0 || outer.status !== 0) return false;
+  const [top, gitDir] = own.out.split('\n');
+  // The same git dir: GIT_DIR is set, or .git leads back to the outer repo.
+  if (gitDir === outer.out.split('\n')[1]) return false;
+  try { return fs.realpathSync(top) === fs.realpathSync(full); } catch { return false; }
+}
 
 // The ignored ones of `names` from a single git call, or null if that can't tell.
 // The paths are absolute, so that git refuses them if `dir` is outside its work tree.
@@ -84,17 +130,13 @@ function quickIgnored(dir, names) {
 function classify(dir, names) {
   const quick = quickIgnored(dir, names);
   if (quick) return { git: true, ignored: quick };
-  const inside = git(['rev-parse', '--is-inside-work-tree'], dir);
-  if (inside.timedOut) return { git: false, reason: NO_ANSWER, unsure: true };
-  if (!inside.ok) return { git: false, reason: 'git could not be run' };
-  if (inside.status !== 0 && inRepo(dir)) return { git: false, reason: `git rev-parse failed${firstLine(inside)}`, unsure: true };
-  if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
-  if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
+  const no = ({ state, reason }) => ({ git: false, reason, ...(state === 'unknown' && { unsure: true }) });
+  const inside = repoState(dir);
+  if (inside.state !== 'repo') return no(inside);
   if (names.length === 0) return { git: true, ignored: new Set() };
   const r = git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
-  if (r.timedOut) return { git: false, reason: NO_ANSWER, unsure: true };
   if (r.status === 1) return { git: true, ignored: new Set() };
-  if (r.status !== 0) return { git: false, reason: `git check-ignore failed${firstLine(r)}`, unsure: true };
+  if (r.status !== 0) return no(failure(r, dir, 'check-ignore'));
   return { git: true, ignored: new Set(r.out.split('\0').filter(Boolean)) };
 }
 
@@ -126,4 +168,4 @@ function ignoredEntries(dir, names) {
   return names.length ? publicIgnored(dir, names).ignored : new Set();
 }
 
-module.exports = { limits, gaveUp, inRepo, firstLine, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };
+module.exports = { limits, gaveUp, firstLine, repoState, indexed, isSeparate, NO_ANSWER, SAFE_ARGS, SAFE_ENV, git, classify, fileStates, publicIgnored, ignoredEntries };

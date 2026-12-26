@@ -184,7 +184,8 @@ or a v1.0.0 README) and a `.gitignore` that is empty or a shipped one (`pristine
 `src/commands/sync.js`, `isPristine` in `src/lib/folder-readme.js`). An older or edited managed block
 doesn't count, so when in doubt the folder stays. The files are deleted by name and then the folder
 with `rmdir`, never recursively, so something added in between survives. `doctor` calls a folder
-stale by the same check.
+stale by the same check (`staleFolders`). A submodule that isn't checked out is an empty folder too, so
+if there is a folder to remove, `sync` asks git once and keeps submodules.
 
 ## Links inside `.ai/`
 
@@ -239,15 +240,22 @@ It also forces the C locale, because `doctor` matches one of git's messages. The
 `src/lib/housekeeping.js` adds `log.showSignature=false`, which stops the signature program. These
 cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what else a new subcommand
 can run before adding it. `git()` stops git after 10 seconds and doesn't ask again in that project.
-That, or a git that fails where there is a `.git` at or above (a corrupt index, a refused owner), isn't
-the same as a project without git, since private files may be at stake: `classify()` returns `unsure`,
-and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
-(exit `1`) and `doctor` reports a problem.
+That is not the same as a project without git, since private files may be at stake. Nor is any other
+git error (a corrupt index, a refused owner): only git's own "not a git repository (or any of the
+parent directories)", without a `.git` at or above, means no repo (`failure()`). `classify()` returns
+`unsure`, and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
+(exit `1`), `sync` keeps every unknown folder and `doctor` reports a problem.
 
-`check-ignore` fails as a whole if one path lies in a submodule. So `doctor` leaves out folders with a
-`.git` of their own, asks for each folder alone if the joint call fails, and reports the ones git
-can't check. `archive` asks about the file and its destination separately, each from `.ai/` and from
-its own folder (`fileStates()`), and refuses a private file if git can't tell in a repo. On git older than 2.38 the bare-repo setting has no effect.
+`check-ignore` fails as a whole if one path lies in a submodule. So `doctor` leaves out folders whose
+files the project's repo leaves alone (`isSeparate()`): submodules in its index, checked out or not,
+and repos that git confirms, as long as nothing in the folder is tracked (git adds files beside
+tracked ones whatever `.git` is there). A `.git` alone proves nothing. If the joint call still fails,
+it asks for each folder alone and reports the ones git can't check.
+
+`archive` asks about the file and its destination separately, each from `.ai/` and from its own
+folder (`fileStates()`). A file only counts as committable already if the project's repo says so.
+
+On git older than 2.38 the bare-repo setting has no effect.
 
 ## Path resolution and `--global`
 

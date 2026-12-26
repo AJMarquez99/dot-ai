@@ -36,7 +36,7 @@ check('classify: empty names -> empty set without spawning check-ignore', () => 
 check('classify: not a repo -> git:false with a reason', () => {
   const r = gi.classify(tmp(), ['a.md']);
   assert.strictEqual(r.git, false);
-  assert.strictEqual(r.reason, 'not a git work tree (or git failed)');
+  assert.strictEqual(r.reason, 'not a git work tree'); assert.ok(!r.unsure);
 });
 check('publicIgnored: README ignored -> nothing treated as local', () => {
   const e = tmp(); g(e, 'init', '-q');
@@ -56,10 +56,10 @@ check('publicIgnored: normal repo -> ignored names', () => {
 // classify's answer, asked the plain way: rev-parse first, then names as they are.
 function reference(dir, names) {
   const inside = gi.git(['rev-parse', '--is-inside-work-tree'], dir);
-  if (!inside.ok) return { git: false, reason: 'git could not be run' };
-  if (inside.status !== 0 && gi.inRepo(dir)) return { git: false, unsure: true, reason: `git rev-parse failed: ${inside.err.split('\n')[0]}` };
-  if (inside.status !== 0) return { git: false, reason: 'not a git work tree (or git failed)' };
-  if (inside.out !== 'true') return { git: false, reason: 'not a git work tree' };
+  if (inside.missing) return { git: false, reason: 'git could not be run' };
+  if (/\(or any /.test(inside.err)) return { git: false, reason: 'not a git work tree' };
+  if (inside.status !== 0) return { git: false, unsure: true, reason: `git rev-parse failed: ${inside.err.split('\n')[0]}` };
+  if (inside.out !== 'true') return { git: false, unsure: true, reason: 'inside a git folder, not in a work tree' };
   const r = gi.git(['check-ignore', '-z', '--stdin'], dir, `${names.join('\0')}\0`);
   if (r.status === 1) return { git: true, ignored: new Set() };
   if (r.status !== 0) return { git: false, unsure: true, reason: `git check-ignore failed${r.err ? `: ${r.err.split('\n')[0]}` : ''}` };

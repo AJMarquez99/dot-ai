@@ -60,13 +60,15 @@ function run(opts) {
     const refuse = (why) => { log(`archive: ${why}`); process.exit(2); };
     const reason = [...from, ...to].filter((s) => s.state === 'unknown').map((s) => s.reason)[0];
     if (reason === NO_ANSWER) refuse(`${NO_ANSWER}; nothing moved`);
-    const committable = says(from, 'open') && !says(from, 'ignored'); // already
+    // Already committable? Only the project's own answer counts, not that of a repo the
+    // file sits in: archive/ belongs to the project.
+    const committable = from[0].state === 'open' && !says(from, 'ignored');
     const inRepo = from.some((s) => s.state !== 'none') && !committable;
-    if (inRepo && says(from, 'ignored') && says(to, 'open')) {
-      refuse(`${show(abs)} is gitignored, but ${show(dest)} would not be. `
+    if (inRepo && says(to, 'open')) {
+      refuse(`${show(abs)} ${says(from, 'ignored') ? 'is gitignored' : 'may be private'}, but ${show(dest)} would not be. `
         + 'Add the _* rule to .ai/.gitignore first (see `dot-ai doctor`).');
     }
-    if (inRepo && (says(to, 'open') || (says(to, 'unknown') && !says(to, 'ignored')))) {
+    if (inRepo && says(to, 'unknown') && !says(to, 'ignored')) {
       refuse(`git could not check if this file stays private (${reason}); nothing moved`);
     }
   }

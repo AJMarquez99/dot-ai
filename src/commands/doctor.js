@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
-const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, isCanonical } = require('../lib/structure');
+const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING } = require('../lib/structure');
 const { cascadeChain } = require('../lib/cascade');
 const { isLink, linkTarget } = require('../lib/scaffold');
 const { plansOnly } = require('../lib/projects');
@@ -14,9 +14,9 @@ const { blockVersion, compareVersions } = require('../lib/version-line');
 const { BEGIN, END, buildBlock } = require('../lib/wiring');
 const { today } = require('../lib/dates');
 const { oldLessons, LESSON_DAYS } = require('../lib/housekeeping');
-const { managedFiles, globalConfigFiles, pristineFiles } = require('./sync');
+const { managedFiles, globalConfigFiles, staleFolders } = require('./sync');
 const { expired, DEFAULT_DAYS } = require('./prune');
-const { git, ignoredEntries, gaveUp, inRepo, firstLine, NO_ANSWER } = require('../lib/git-ignore');
+const { git, ignoredEntries, gaveUp, firstLine, repoState, indexed, isSeparate, NO_ANSWER } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
 const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
@@ -30,9 +30,6 @@ const row = problem('index');
 // What can't be read is skipped, never a crash.
 function readText(file) { try { return readProjectFile(file); } catch { return null; } }
 function readDir(dir) { try { return fs.readdirSync(dir); } catch { return []; } }
-
-// Does `dir` hold a .git, so that it is a repo of its own? Not opened.
-function hasOwnGit(dir) { try { fs.lstatSync(path.join(dir, '.git')); return true; } catch { return false; } }
 
 // Is `dir` a folder whose entries can't be listed or opened?
 function isLocked(dir) {
@@ -78,13 +75,8 @@ function diagnose(aiDir, templateAiDir) {
   }
 
   // 5. Stale non-canonical folders: only the ones that sync would remove.
-  for (const name of isLink(aiDir) ? [] : readDir(aiDir)) {
-    const full = path.join(aiDir, name);
-    let isDir = false;
-    try { isDir = fs.statSync(full).isDirectory(); } catch { /* dangling symlink */ }
-    if (!isDir || linked(name)) continue;
-    if (name.startsWith('_') || isCanonical(name) || name === '.ai') continue;
-    if (pristineFiles(full, templateAiDir)) problems.push(sync(`stale folder (sync-removable): ${name}/`));
+  for (const name of isLink(aiDir) ? [] : staleFolders(aiDir, templateAiDir).stale) {
+    if (name !== '.ai') problems.push(sync(`stale folder (sync-removable): ${name}/`));
   }
 
   // 6. A nested .ai/.ai — a dir from running init/sync inside the layer (pre-1.1.2), or a stray file.
@@ -382,42 +374,25 @@ function diagnoseIgnore(aiDir) {
   const notes = [];
   const unchecked = [];
 
-  const inside = git(['rev-parse', '--is-inside-work-tree'], aiDir);
-  if (!inside.ok) {
-    notes.push(`${inside.timedOut ? NO_ANSWER : 'git not on PATH'} — could not verify the _* rule is in force`);
-    return { problems, notes, unchecked };
-  }
-  // There is a .git, so files may be at stake whatever the reason git fails.
-  if (inside.status !== 0 && inRepo(aiDir)) {
-    unchecked.push(`could not check the _* rule (git rev-parse failed${firstLine(inside)})`);
-    return { problems, notes, unchecked };
-  }
-  // Only git's own "not a git repository (or any of the parent directories)" (or
-  // being inside .git/, where there is no work tree) means no repo. Any other
-  // failure — a bad GIT_DIR ("not a git repository: '<path>'"), a safe.directory
-  // refusal, a corrupt repo — leaves the question unanswered, and must not be
-  // reported as the all-clear "nothing can be committed".
-  const noRepo = (inside.status === 0 && inside.out === 'false')
-    || (inside.status !== 0 && /not a git repository \(or any (of the )?parent/i.test(inside.err));
-  if (noRepo) {
-    notes.push('not a git repository — the _* rule is inert here (nothing can be committed either)');
-    return { problems, notes, unchecked };
-  }
-  if (inside.status !== 0 || inside.out !== 'true') {
-    notes.push(`could not verify the _* rule (git rev-parse failed${firstLine(inside)})`);
-    return { problems, notes, unchecked };
-  }
+  const inside = repoState(aiDir);
+  if (inside.state === 'missing') notes.push('git not on PATH — could not verify the _* rule is in force');
+  if (inside.state === 'none') notes.push('not a git repository — the _* rule is inert here (nothing can be committed either)');
+  if (inside.state === 'unknown') unchecked.push(`could not check the _* rule (${inside.reason})`);
+  if (inside.state !== 'repo') return { problems, notes, unchecked };
+
+  const index = indexed(aiDir);
+  if (index.reason) unchecked.push(`could not check for tracked _-prefixed files (${index.reason})`);
+  const { files, links } = index.reason ? { files: new Set(), links: new Set() } : index;
 
   // check-ignore matches rules, not files, so the probes need not exist — and a
   // path that does not exist cannot be tracked, keeping this independent of the
   // index check below. Any folder can have a .gitignore of its own, so each is
   // probed, shipped or not. Not a linked one (git refuses paths beyond a link), one
-  // that is a repo of its own (this repo's rules don't count there), nor a private one,
-  // which the rule covers as a whole. ./ keeps git from reading a leading
-  // ':' as syntax.
+  // whose files this repo leaves alone, nor a private one, which the rule covers as a
+  // whole. ./ keeps git from reading a leading ':' as syntax.
   const folders = ['', ...readDir(aiDir)
-    .filter((f) => (f === INCOMING || !f.startsWith('_')) && fs.lstatSync(path.join(aiDir, f)).isDirectory()
-      && !hasOwnGit(path.join(aiDir, f)))
+    .filter((f) => (f === INCOMING || !f.startsWith('_')) && f !== '.git' && fs.lstatSync(path.join(aiDir, f)).isDirectory()
+      && !(!index.reason && isSeparate(aiDir, f, index)))
     .map((f) => `${f}/`).sort()];
   const probe = (folder) => `./${folder}_dot-ai-doctor-probe.md`;
   const ask = (some) => {
@@ -443,17 +418,12 @@ function diagnoseIgnore(aiDir) {
   // A tracked _-prefixed path is ignored by nothing: gitignore does not apply to
   // files already in the index, so the rule silently fails for exactly the files
   // it was added to protect.
-  const ls = git(['ls-files', '-z'], aiDir);
-  if (ls.status !== 0) unchecked.push(`could not check for tracked _-prefixed files (git ls-files failed${firstLine(ls)})`);
-  else if (ls.out) {
-    const tracked = ls.out.split('\0').filter(Boolean)
-      .filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
-    for (const t of tracked.slice(0, 5)) {
-      problems.push(`_-prefixed path is tracked by git, so the _* rule does not apply to it: ${t} — if it should be private, 'git rm --cached' it`);
-    }
-    if (tracked.length > 5) {
-      problems.push(`...and ${tracked.length - 5} more tracked _-prefixed path(s)`);
-    }
+  const tracked = [...files, ...links].filter((f) => f.split('/').some((seg) => seg.startsWith('_')));
+  for (const t of tracked.slice(0, 5)) {
+    problems.push(`_-prefixed path is tracked by git, so the _* rule does not apply to it: ${t} — if it should be private, 'git rm --cached' it`);
+  }
+  if (tracked.length > 5) {
+    problems.push(`...and ${tracked.length - 5} more tracked _-prefixed path(s)`);
   }
 
   return { problems, notes, unchecked };

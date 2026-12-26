@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { copyTree, isLink, skipLinked } = require('../lib/scaffold');
+const { indexed } = require('../lib/git-ignore');
 const { log } = require('../lib/log');
 const { isCanonical, INCOMING, INCOMING_MARKER } = require('../lib/structure');
 const { BEGIN, END, buildBlock, inject, globalConfigFile, conventionInstalled } = require('../lib/wiring');
@@ -41,27 +42,49 @@ function removeFolder(dir, names) {
   return true;
 }
 
-// Remove non-manifest, non-_ folders that the template no longer defines and that
-// nobody wrote anything in. Never touches canonical, _-prefixed or linked folders.
-// Returns a 'remove' change per folder removed (dry: that would be).
+// The non-manifest, non-_ folders that the template no longer defines and that nobody
+// wrote anything in: { stale }. Never a canonical, _-prefixed or linked folder, nor a
+// submodule (empty unless it is checked out). If git can't tell in a repo, they are
+// `kept`, for `reason`. Git is only asked if there are any.
+function staleFolders(aiDir, templateAiDir) {
+  let names;
+  try { names = fs.readdirSync(aiDir); } catch { return { stale: [], kept: [] }; }
+  const found = names.filter((name) => {
+    const full = path.join(aiDir, name);
+    if (name.startsWith('_')) return false;      // user-owned; before stat (may be a dangling link)
+    if (isCanonical(name)) return false;         // template-defined
+    try { if (!fs.statSync(full).isDirectory() || isLink(full)) return false; } catch { return false; } // dangling link, unreadable
+    return pristineFiles(full, templateAiDir) !== null;
+  });
+  if (!found.length) return { stale: [], kept: [] };
+  const index = indexed(aiDir);
+  if (index.state === 'unknown') return { stale: [], kept: found, reason: index.reason };
+  // The file system may spell a name another way than git does.
+  const plain = (name) => name.normalize('NFC').toLowerCase();
+  const links = new Set([...(index.links || [])].map(plain));
+  return { stale: found.filter((name) => !links.has(plain(name))), kept: [] };
+}
+
+// Remove the stale folders. Returns a 'remove' change per folder removed (dry: that would be).
 function pruneStaleFolders(aiDir, templateAiDir, dry) {
   const changes = [];
   if (!fs.existsSync(aiDir)) return changes;
   for (const name of fs.readdirSync(aiDir)) {
-    const full = path.join(aiDir, name);
-    if (name.startsWith('_')) continue;          // user-owned; before stat (may be a dangling link)
-    let st;
-    try { st = fs.statSync(full); } catch { continue; } // dangling link, unreadable
-    if (!st.isDirectory() || isLink(full)) continue;
-    if (isCanonical(name)) continue;             // template-defined
-    const readme = path.join(full, 'README.md');
+    if (name.startsWith('_') || isCanonical(name) || isLink(path.join(aiDir, name))) continue;
+    const readme = path.join(aiDir, name, 'README.md');
     const why = unusable(readme);
-    if (why) { log(`  ${skipLine(why, path.relative(process.cwd(), readme))}`); continue; }
-    const names = pristineFiles(full, templateAiDir); // right before the removal
-    if (!names) continue;
+    if (why) log(`  ${skipLine(why, path.relative(process.cwd(), readme))}`);
+  }
+  const { stale, kept, reason } = staleFolders(aiDir, templateAiDir);
+  if (kept.length) log(`  kept: ${kept.map((name) => `${name}/`).join(', ')} (${reason})`);
+  for (const name of stale) {
+    const full = path.join(aiDir, name);
     if (dry) log(`  would remove stale folder: ${name}`);
-    else if (removeFolder(full, names)) log(`  removed stale folder: ${name}`);
-    else { log(`  kept: ${name}/ (something was added to it)`); continue; }
+    else {
+      const names = pristineFiles(full, templateAiDir); // again, right before the removal
+      if (!names || !removeFolder(full, names)) { log(`  kept: ${name}/ (something was added to it)`); continue; }
+      log(`  removed stale folder: ${name}`);
+    }
     changes.push({ kind: 'remove', path: full });
   }
   return changes;
@@ -237,5 +260,5 @@ function run(opts) {
 }
 
 module.exports = {
-  run, syncGlobal, pristineFiles, managedFiles, localConfigFiles, globalConfigFiles,
+  run, syncGlobal, staleFolders, managedFiles, localConfigFiles, globalConfigFiles,
 };

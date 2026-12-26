@@ -217,16 +217,17 @@ const upstream = () => {
 };
 const cli = (cwd, ...args) => spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: 'utf8', env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1' } });
 for (const [kind, add] of Object.entries(NESTED)) {
-  const unchecked = kind.includes('not checked out');
-  check(`${kind} in .ai/ hides no other folder from doctor`, () => {
+  const checkedOut = !kind.includes('not checked out');
+  check(`${kind} in .ai/ hides no other folder from doctor, and sync keeps it`, () => {
     const d = project(); gitInit(d);
     add(d, '.ai/ext', upstream());
     const r = cli(d, 'doctor');
-    assert.strictEqual(r.stderr.includes('could not check the _* rule in ext/ ('), unchecked, r.stderr);
-    assert.strictEqual(/verified in force/.test(r.stderr), !unchecked, r.stderr);
-    assert.strictEqual(/no problems found/.test(r.stderr), !unchecked, r.stderr);
-    assert.strictEqual(r.status, unchecked ? 1 : 0, r.stderr);
-    if (unchecked) assert.strictEqual(inspect(d).problems.find((p) => p.text.startsWith('could not check')).fix, 'hand');
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.ok(/verified in force/.test(r.stderr) && /no problems found/.test(r.stderr), r.stderr);
+    for (const args of [['sync', '--dry-run'], ['sync', '--recursive'], ['sync']]) {
+      assert.ok(!/(remove|removed) .*ext/.test(cli(d, ...args).stderr));
+      assert.ok(fs.existsSync(path.join(d, '.ai', 'ext')), args.join(' '));
+    }
     fs.writeFileSync(path.join(d, '.ai', 'notes', '.gitignore'), '!_*\n');
     const bad = cli(d, 'doctor');
     assert.strictEqual(bad.status, 1, bad.stderr);
@@ -246,7 +247,7 @@ for (const [kind, add] of Object.entries(NESTED)) {
     const d = project(); gitInit(d);
     add(d, '.ai/ext', upstream());
     fs.writeFileSync(path.join(d, '.ai', 'ext', '_x.md'), 'x');
-    if (!unchecked) fs.writeFileSync(path.join(d, '.ai', 'ext', '.gitignore'), '_*\n');
+    if (checkedOut) fs.writeFileSync(path.join(d, '.ai', 'ext', '.gitignore'), '_*\n');
     const rules = path.join(d, '.ai', '.gitignore'), shipped = fs.readFileSync(rules);
     fs.writeFileSync(rules, '');
     const r = cli(d, 'archive', '.ai/ext/_x.md');
@@ -319,6 +320,79 @@ if (POSIX && process.getuid() !== 0) check('doctor copes with a folder that cann
   const locked = path.join(d, '.ai', 'locked');
   fs.mkdirSync(locked); fs.chmodSync(locked, 0);
   try { assert.strictEqual(typeof cli(d, 'doctor').status, 'number'); assert.doesNotThrow(() => inspect(d)); } finally { fs.chmodSync(locked, 0o700); }
+});
+// A .git in a folder doesn't stop the project's repo from adding the files beside it,
+// unless it is a repo and nothing in the folder is tracked yet.
+const PLANTED = {
+  'an empty .git folder': (n) => fs.mkdirSync(path.join(n, '.git')),
+  'an empty .git file': (n) => fs.writeFileSync(path.join(n, '.git'), ''),
+  'a repo without HEAD': (n) => { gitInit(n); fs.rmSync(path.join(n, '.git', 'HEAD')); },
+  'a link named .git to the project repo': (n, d) => fs.symlinkSync(path.join(d, '.git'), path.join(n, '.git')),
+  'a real repo beside tracked files': (n, d) => { git(d, 'add', '.ai/notes/README.md'); gitInit(n); },
+};
+for (const [kind, plant] of Object.entries(PLANTED)) {
+  check(`${kind} in notes/ doesn't hide it from doctor`, () => {
+    const d = project(); gitInit(d);
+    plant(path.join(d, '.ai', 'notes'), d);
+    fs.writeFileSync(path.join(d, '.ai', 'notes', '.gitignore'), '!_*\n');
+    const r = cli(d, 'doctor');
+    assert.strictEqual(r.status, 1, r.stderr);
+    assert.ok(!/in force \(git/.test(r.stderr) && /(paths|rule) in notes\//.test(r.stderr), r.stderr);
+  });
+}
+check('GIT_DIR in the environment doesn\'t make a planted .git a repo of its own', () => {
+  const d = project(); gitInit(d);
+  fs.mkdirSync(path.join(d, '.ai', 'notes', '.git'));
+  fs.writeFileSync(path.join(d, '.ai', 'notes', '.gitignore'), '!_*\n');
+  const r = spawnSync(process.execPath, [CLI, 'doctor'], { cwd: d, encoding: 'utf8',
+    env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', GIT_DIR: path.join(d, '.git'), GIT_WORK_TREE: d } });
+  assert.ok(r.stderr.includes('_-prefixed paths in notes/ ('), r.stderr);
+});
+check('an empty folder stays if git fails in a repo, and goes without a repo or git', () => {
+  for (const [breakIt, env, stays] of [
+    [(d) => { gitInit(d); FAILING['a corrupt index'][0](d); }, {}, true],
+    [gitInit, {}, false], [() => {}, {}, false], [gitInit, { PATH: tmp() }, false],
+  ]) {
+    const d = project(), docs = path.join(d, '.ai', 'docs');
+    breakIt(d); fs.mkdirSync(docs);
+    const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: d, encoding: 'utf8', env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', ...env } }).stderr;
+    assert.strictEqual(run('doctor').includes('stale folder (sync-removable): docs/'), !stays);
+    assert.strictEqual(run('sync', '--dry-run').includes('would remove stale folder: docs'), !stays);
+    assert.strictEqual(run('sync', '--recursive').includes('remove docs/'), !stays);
+    const out = run('sync');
+    assert.strictEqual(fs.existsSync(docs), stays, out);
+    assert.strictEqual(/kept: docs\/ \(git .*index file smaller/.test(out), stays, out);
+  }
+});
+check('sync asks git only if there is a folder to remove, and then once', () => {
+  const bin = tmp(), calls = path.join(bin, 'calls');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\necho "$*" >> '${calls}'\nPATH="${process.env.PATH}" exec git "$@"\n`, { mode: 0o755 });
+  const d = project(); gitInit(d);
+  const count = () => {
+    fs.writeFileSync(calls, '');
+    spawnSync(process.execPath, [CLI, 'sync'], { cwd: d, env: { ...process.env, DOT_AI_NO_UPDATE_CHECK: '1', PATH: `${bin}:${process.env.PATH}` } });
+    return fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).length;
+  };
+  assert.strictEqual(count(), 0);
+  for (const f of ['docs', 'more']) fs.mkdirSync(path.join(d, '.ai', f));
+  assert.strictEqual(count(), 1);
+  assert.ok(!fs.existsSync(path.join(d, '.ai', 'docs')) && !fs.existsSync(path.join(d, '.ai', 'more')));
+});
+check('archive: a private file in a submodule without rules is judged by the project', () => {
+  for (const [state, status, text] of [['ignored', 0, 'archived:'], ['open', 2, 'would not be'], ['unverifiable', 2, 'nothing moved']]) {
+    const d = project(); gitInit(d);
+    NESTED['a checked-out submodule'](d, '.ai/ext', upstream());
+    fs.writeFileSync(path.join(d, '.ai', 'ext', '_x.md'), 'x');
+    if (state === 'open') fs.writeFileSync(path.join(d, '.ai', '.gitignore'), '');
+    if (state === 'unverifiable') {
+      fs.rmSync(path.join(d, '.ai', 'archive'), { recursive: true });
+      NESTED['a submodule that is not checked out'](d, '.ai/archive', upstream());
+    }
+    const r = cli(d, 'archive', '.ai/ext/_x.md');
+    assert.strictEqual(r.status, status, state + r.stderr);
+    assert.ok(r.stderr.includes(text), state + r.stderr);
+    assert.strictEqual(fs.existsSync(path.join(d, '.ai', 'ext', '_x.md')), status === 2);
+  }
 });
 check('archive: a repo in _incoming/ that ignores nothing is still private to the project', () => {
   const d = project(); gitInit(d);
