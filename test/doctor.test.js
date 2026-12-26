@@ -814,11 +814,28 @@ check('an unreadable .ai/ does not crash doctor', () => {
 // A project can come with a git repo inside .ai/; git run there would obey that
 // repo's config, which can name programs to execute.
 const gitVersion = (/(\d+)\.(\d+)/.exec(execFileSync('git', ['--version'], { encoding: 'utf8' })) || []).slice(1).map(Number);
-const canRefuseBare = gitVersion[0] > 2 || (gitVersion[0] === 2 && gitVersion[1] >= 38);
+const gitAtLeast = (minor) => gitVersion[0] > 2 || (gitVersion[0] === 2 && gitVersion[1] >= minor);
+const canHttps = fs.existsSync(path.join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), 'git-remote-https'));
+// A repo that must fetch a file tree and a .gitignore it lacks, as `config` says.
+function plantPartialClone(g, lessons, config) {
+  g(['init', '-q']);
+  fs.writeFileSync(path.join(lessons, '.gitignore'), '*.tmp\n');
+  g(['add', 'a.md', '.gitignore']);
+  g(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x']);
+  const missing = [g(['rev-parse', 'HEAD^{tree}']), g(['rev-parse', 'HEAD:.gitignore'])];
+  g(['update-index', '--skip-worktree', '.gitignore']); // so git reads it from the repo
+  fs.rmSync(path.join(lessons, '.gitignore'));
+  for (const o of missing) fs.rmSync(path.join(lessons, '.git', 'objects', o.slice(0, 2), o.slice(2)));
+  const all = { 'core.repositoryformatversion': '1', 'extensions.partialClone': 'o', 'remote.o.promisor': 'true',
+    'remote.o.url': path.join(lessons, 'nowhere'), ...config };
+  for (const [k, v] of Object.entries(all)) g(['config', k, v]);
+}
+const FETCHING = [['log', '--name-only', '--', '.'], ['check-ignore', 'untracked.md']];
+const { SAFE_ARGS, SAFE_ENV } = require('../src/lib/git-ignore');
 // Each trap turns .ai/lessons into such a repo; `fires` are plain git commands that run its program.
 const TRAPS = {
   'bare repo (signature check, fsmonitor)': {
-    skip: !canRefuseBare,
+    skip: !gitAtLeast(38),
     fires: [['log', '--', '.'], ['check-ignore', 'a.md']],
     plant(g, lessons, program) {
       g(['init', '-q', '--bare', '.']);
@@ -843,19 +860,19 @@ const TRAPS = {
     },
   },
   'partial clone that fetches missing objects': {
-    fires: [['log', '--name-only', '--', '.'], ['check-ignore', 'untracked.md']],
-    plant(g, lessons, program) {
-      g(['init', '-q']);
-      fs.writeFileSync(path.join(lessons, '.gitignore'), '*.tmp\n');
-      g(['add', 'a.md', '.gitignore']);
-      g(['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x']);
-      const missing = [g(['rev-parse', 'HEAD^{tree}']), g(['rev-parse', 'HEAD:.gitignore'])];
-      g(['update-index', '--skip-worktree', '.gitignore']); // so git reads it from the repo
-      fs.rmSync(path.join(lessons, '.gitignore'));
-      for (const o of missing) fs.rmSync(path.join(lessons, '.git', 'objects', o.slice(0, 2), o.slice(2)));
-      for (const [k, v] of [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'o'],
-        ['remote.o.promisor', 'true'], ['remote.o.url', lessons], ['remote.o.uploadpack', program]]) g(['config', k, v]);
-    },
+    fires: FETCHING,
+    fetches: true,
+    plant: (g, lessons, program) => plantPartialClone(g, lessons, { 'remote.o.url': lessons, 'remote.o.uploadpack': program }),
+  },
+  // Asks for the certificate's password before connecting, so nothing is ever contacted.
+  'partial clone with a bundle address': {
+    skip: !gitAtLeast(40) || !canHttps, // fetch.bundleURI
+    fires: FETCHING,
+    fetches: true,
+    plant: (g, lessons, program) => plantPartialClone(g, lessons, {
+      'fetch.bundleURI': 'https://127.0.0.1:9/x', 'credential.helper': program,
+      'http.sslCert': path.join(lessons, 'none.pem'), 'http.sslCertPasswordProtected': 'true',
+    }),
   },
 };
 function plantRepo(dd, trap) {
@@ -878,6 +895,15 @@ for (const [name, trap] of Object.entries(TRAPS)) {
       fs.rmSync(control.sentinel, { force: true });
       spawnSync('git', args, { cwd: control.lessons });
       assert.ok(fs.existsSync(control.sentinel), `the trap must work for plain git ${args[0]}`);
+    }
+    if (trap.fetches) { // git before 2.45 ignores GIT_NO_LAZY_FETCH: the other settings must do
+      const { GIT_NO_LAZY_FETCH, ...env } = SAFE_ENV;
+      assert.strictEqual(GIT_NO_LAZY_FETCH, '1');
+      for (const args of trap.fires) {
+        fs.rmSync(control.sentinel, { force: true });
+        spawnSync('git', [...SAFE_ARGS, ...args], { cwd: control.lessons, env: { ...process.env, ...env } });
+        assert.ok(!fs.existsSync(control.sentinel), `older git ${args[0]} must not run it either`);
+      }
     }
     const ran = [];
     for (const args of [['doctor'], ['index', '--dry-run'], ['index']]) {

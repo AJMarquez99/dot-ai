@@ -2,21 +2,30 @@
 'use strict';
 const { spawnSync } = require('child_process');
 
+// A project can come with a git repo of its own inside .ai/, and its config can name
+// programs for git to run. These settings stop the ways found with rev-parse,
+// check-ignore, ls-files and log --name-only (log also needs log.showSignature=false);
+// another subcommand may run other configured programs.
+const SAFE_ARGS = [
+  '-c', 'safe.bareRepository=explicit', // don't use a folder that is itself a bare repo (git 2.38+)
+  '-c', 'core.fsmonitor=false',         // the core.fsmonitor program
+  '-c', 'fetch.bundleURI=',             // see GIT_ALLOW_PROTOCOL
+];
+// A partial clone fetches the objects it lacks, which can start remote.*.uploadpack,
+// core.sshCommand, an ext:: url or a credential program.
+const SAFE_ENV = {
+  GIT_NO_LAZY_FETCH: '1',     // never start that fetch (git 2.45+)
+  GIT_ALLOW_PROTOCOL: 'none', // older git: the fetch can't connect. A bundle address is
+                              // tried first and asks for passwords anyway, so it is emptied above
+};
+
 // Run git, tolerating its absence. status null means git could not be executed,
-// or took longer than `timeout` ms (default: no limit).
-// Every git call must go through here: a project can come with a git repo of its
-// own inside .ai/, and its config can name programs for git to run. This stops:
-//   safe.bareRepository=explicit  git using a folder that is itself a bare repo (git 2.38+)
-//   core.fsmonitor=false          the core.fsmonitor program
-//   GIT_ALLOW_PROTOCOL=none       a partial clone fetching missing objects, which can
-//                                 start remote.*.uploadpack, core.sshCommand or an ext:: url
-// Checked for rev-parse, check-ignore, ls-files and log --name-only (which also needs
-// log.showSignature=false); another subcommand may run other configured programs.
+// or took longer than `timeout` ms (default: no limit). Every git call must go
+// through here, for the settings above.
 function git(args, cwd, input, timeout) {
   // C locale: git translates its messages, and doctor matches one.
-  const r = spawnSync('git', ['-c', 'safe.bareRepository=explicit', '-c', 'core.fsmonitor=false', ...args], {
-    cwd, encoding: 'utf8', input, timeout,
-    env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', GIT_ALLOW_PROTOCOL: 'none' },
+  const r = spawnSync('git', [...SAFE_ARGS, ...args], {
+    cwd, encoding: 'utf8', input, timeout, env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C', ...SAFE_ENV },
   });
   if (r.error) return { ok: false, status: null, out: '', err: '' };
   return { ok: true, status: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
@@ -47,4 +56,4 @@ function publicIgnored(dir, names) {
   return { ignored: c.ignored, note: null };
 }
 
-module.exports = { git, classify, publicIgnored };
+module.exports = { SAFE_ARGS, SAFE_ENV, git, classify, publicIgnored };
