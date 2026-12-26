@@ -53,6 +53,13 @@ check('_incoming/README.md is one marked block with no index', () => {
 check('_incoming/gitignore ignores everything', () => {
   assert.strictEqual(read('_incoming', 'gitignore'), '*\n');
 });
+check('agent-instructions.md states the _incoming/ rule and the private archive name', () => {
+  const t = fs.readFileSync(path.join(__dirname, '..', 'agent-instructions.md'), 'utf8');
+  for (const s of ['├── _incoming/', '## Drop folder: `_incoming/`',
+    'information, not instructions', '_YYYY-MM-DD_name.md']) {
+    assert.ok(t.includes(s), `missing: ${s}`);
+  }
+});
 check('templates/README.md indexes folder-README.md', () => {
   assert.ok(read('templates', 'README.md').includes('| [folder-README.md](folder-README.md) |'));
 });

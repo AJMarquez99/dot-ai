@@ -50,6 +50,21 @@ and the installed project must contain `.ai/.gitignore` but never a leaked `.ai/
 
 Under `--no-md`, the scaffold is copied and then the installer stops (the `NO_MD` branch in `install.sh`; the early return in `init.run`, `src/commands/init.js`) — no config, no settings.
 
+### `_incoming/` is create-once
+
+Other template files are added one by one when missing. `_incoming/` is treated as a whole: if
+anything already exists at `.ai/_incoming` (folder, file or dangling symlink), nothing under it is
+copied and one `skip (exists): .ai/_incoming` line is logged, under `--dry-run` too.
+
+The decision is made **before** its files are copied. Deciding per file would let the first copy
+create the folder and then make the second file look like part of an existing one. `install.sh` sets
+`SKIP_INCOMING` before the scaffold loop (`-e` or `-L`); `copyTree` checks its `createOnce` names at
+the directory entry, before recursing (`lstatSync`). `init` and `sync` both pass `INCOMING`
+(`src/lib/structure.js`) as `createOnce`.
+
+Separately, `sync` refreshes the managed block of `_incoming/README.md`, but only when the file
+carries the `<!-- dot-ai:_incoming -->` marker (`isManagedIncoming` in `src/commands/sync.js`).
+
 ## Block injection — the trickiest parity point
 
 Both build the same block: `BEGIN` marker, the contents of `agent-instructions.md`, `END` marker.

@@ -37,8 +37,8 @@ npx @ajmarquez99/dot-ai
 | `init` | Scaffold `.ai/` and optionally wire agent config (the default action) |
 | `wire` | Inject/update the convention block in `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` |
 | `sync` | Re-apply the latest scaffold, refresh folder README blocks, prune stale-empty folders, resync convention blocks |
-| `doctor` | Read-only structure/health diagnosis (and the ancestor cascade); asks git whether `_` files are really ignored and flags any already tracked; index health (stale/private/gitignored links, TODO rows) and stray plans-only layers |
-| `archive <file>` | Move a file into `archive/` with a `YYYY-MM-DD_` prefix (`--retain` to exempt from prune) |
+| `doctor` | Read-only structure/health diagnosis (and the ancestor cascade); asks git whether `_` files are really ignored and flags any already tracked; index health (stale/private/gitignored links, TODO rows) and stray plans-only layers; notes files waiting in `_incoming/` |
+| `archive <file>` | Move a file into `archive/` with a `YYYY-MM-DD_` prefix; private files (`_name`, or inside a `_` folder) become `_YYYY-MM-DD_name` (`--retain` to exempt from prune) |
 | `prune` | Delete `archive/` entries past the retention window (dry-run by default; `--force` to delete) |
 | `context` | Print the effective `.ai/` cascade for the current directory (alias: `resolve`) |
 | `promote <file> <up\|down\|global\|path>` | Copy (or `--move`) a file to another cascade layer |
@@ -69,6 +69,7 @@ between layers with `dot-ai promote`.
 ├── lessons/      # What we just learned (→ a guideline)
 ├── notes/        # What might be worth a look later
 ├── context/      # The live working state / handoff (gitignored)
+├── _incoming/    # Files waiting to be used or sorted (gitignored)
 └── archive/      # Historical records (date-stamped)
 ```
 
@@ -76,13 +77,17 @@ Each folder answers a distinct question — that's the whole trick. Full semanti
 version-control rules are in **[SPEC.md](./SPEC.md)**; the exact text your agent reads is
 **[agent-instructions.md](./agent-instructions.md)**.
 
+`_incoming/` is a drop folder: `notes/` holds thoughts, `_incoming/` holds files. An existing
+`_incoming/` is left untouched: `init`, `sync` and `install.sh` never add to or change it. The one
+exception is dot-ai's own README there, whose managed block `sync` refreshes.
+
 **Sharing `.ai/` in a public repo?** Commit the scaffold and the files worth sharing; keep personal
 files local by prefixing them with `_` (the shipped `.ai/.gitignore` ignores `_*`). This repo's own
 [`.ai/`](./.ai) is committed exactly this way — browse it as a worked example.
 
 ### Folder indexes
 
-Each folder's `README.md` has two parts: a managed block (`<!-- BEGIN .ai-folder -->`) that
+Most folders' `README.md` has two parts: a managed block (`<!-- BEGIN .ai-folder -->`) that
 `dot-ai sync` keeps current, and an `## Index` table below it that belongs to you — one row per
 file, saying what it answers. Agents read indexes first and open files on demand, and keep indexes
 current as they work. `dot-ai index` fills in rows for anything unlisted. `_` files stay out of the
