@@ -38,10 +38,17 @@ for arg in "$@"; do
   case "$arg" in -h|--help) usage; exit 0 ;; esac
 done
 
-# Resolve source: local clone if template/ is adjacent, else download tarball.
-# shellcheck disable=SC1007  # 'CDPATH= cd' is the intentional idiom to neutralize CDPATH
-SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if [ -d "$SCRIPT_DIR/template/.ai" ] && [ -f "$SCRIPT_DIR/agent-instructions.md" ]; then
+# Resolve source: the source tree this script was run from, else download tarball.
+# Piped into a shell there is no such tree: $0 is then the shell's name, which says
+# nothing about where the script came from, and the current folder may be a project
+# somebody else made.
+SCRIPT_DIR=""
+if [ "$(basename -- "$0")" = install.sh ] && [ -f "$0" ] && grep -qxF '# dot-ai installer — copies template/.ai into the current project (non-clobbering)' "$0"; then
+  # shellcheck disable=SC1007  # 'CDPATH= cd' is the intentional idiom to neutralize CDPATH
+  SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+fi
+if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/template/.ai" ] && [ -f "$SCRIPT_DIR/agent-instructions.md" ] \
+   && grep -qF '"name": "@ajmarquez99/dot-ai"' "$SCRIPT_DIR/package.json" 2>/dev/null; then
   SRC="$SCRIPT_DIR"
   CLEANUP=""
 else

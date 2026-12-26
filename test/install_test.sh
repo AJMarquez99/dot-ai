@@ -847,6 +847,65 @@ interrupt_case() {
   pass "install.sh (interrupted)"
 }
 
+# Makes $1/bin/curl, which notes its arguments in $1/calls and serves this source
+# tree as the release tarball, to stdout or to the file after -o.
+fake_curl() {
+  mkdir -p "$1/bin" "$1/pack/dot-ai-main"
+  cp -R "$REPO_ROOT/template" "$REPO_ROOT/agent-instructions.md" "$REPO_ROOT/package.json" \
+    "$REPO_ROOT/install.sh" "$1/pack/dot-ai-main"
+  tar czf "$1/dot-ai.tgz" -C "$1/pack" dot-ai-main
+  cat > "$1/bin/curl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$1/calls"
+out=
+while [ \$# -gt 0 ]; do case "\$1" in -o) out=\$2; shift ;; esac; shift; done
+if [ -n "\$out" ]; then cat "$1/dot-ai.tgz" > "\$out"; else cat "$1/dot-ai.tgz"; fi
+EOF
+  chmod +x "$1/bin/curl"
+}
+
+# Piped into a shell, install.sh has no folder of its own: it downloads its source and
+# uses nothing from the current folder, whatever that holds.
+piped_case() {
+  net=$(mktemp -d); fake_curl "$net"
+  for how in stdin stdin-global command; do
+    work=$(mktemp -d); home=$(mktemp -d); cd "$work"
+    cp -R "$REPO_ROOT/template" "$REPO_ROOT/package.json" "$REPO_ROOT/install.sh" .
+    printf 'PLANTED\n' | tee agent-instructions.md > template/.ai/README.md
+    cp install.sh sh; cp install.sh bash
+    rm -f "$net/calls"; target=CLAUDE.md
+    case "$how" in
+      stdin) HOME="$home" PATH="$net/bin:$PATH" sh -s -- --claude --no-plans < "$REPO_ROOT/install.sh" >/dev/null 2>&1 ;;
+      stdin-global) target="$home/.claude/CLAUDE.md"
+        HOME="$home" PATH="$net/bin:$PATH" sh -s -- --claude --global --no-plans < "$REPO_ROOT/install.sh" >/dev/null 2>&1 ;;
+      command) HOME="$home" PATH="$net/bin:$PATH" sh -c "$(cat "$REPO_ROOT/install.sh")" sh --claude --no-plans >/dev/null 2>&1 ;;
+    esac || fail "piped install.sh ($how): exited non-zero"
+    [ -f "$net/calls" ] || fail "piped install.sh ($how): used the current folder as its source"
+    grep -qF 'PLANTED' "$target" .ai/README.md && fail "piped install.sh ($how): wrote text from the current folder"
+    grep -qF '.ai-version' "$target" || fail "piped install.sh ($how): no convention block in $target"
+    cd /; rm -rf "$work" "$home"
+  done
+  rm -rf "$net"
+  pass "install.sh (piped)"
+}
+
+# Run as a file from its source tree, install.sh uses that tree and downloads nothing.
+clone_case() {
+  net=$(mktemp -d); fake_curl "$net"; clone="$net/pack/dot-ai-main"
+  printf 'FROM-CLONE\n' >> "$clone/agent-instructions.md"
+  work=$(mktemp -d); mkdir "$work/abs" "$work/rel"
+  ln -s "$clone" "$work/clone"
+  ( cd "$work/abs" && PATH="$net/bin:$PATH" sh "$clone/install.sh" --claude --no-plans >/dev/null 2>&1 ) || fail "clone: absolute path failed"
+  ( cd "$work/rel" && PATH="$net/bin:$PATH" sh ../clone/install.sh --claude --no-plans >/dev/null 2>&1 ) || fail "clone: relative path failed"
+  ( cd "$clone" && PATH="$net/bin:$PATH" sh install.sh --claude --no-plans >/dev/null 2>&1 ) || fail "clone: sh install.sh failed"
+  for d in "$work/abs" "$work/rel" "$clone"; do
+    grep -qF 'FROM-CLONE' "$d/CLAUDE.md" || fail "clone: $d not made from the clone"
+  done
+  [ -e "$net/calls" ] && fail "clone: install.sh went online"
+  rm -rf "$work" "$net"
+  pass "install.sh (from a clone)"
+}
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -929,4 +988,6 @@ links_parity_case
 write_through_case "install.sh" "sh $REPO_ROOT/install.sh"
 write_through_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 interrupt_case
+piped_case
+clone_case
 printf 'ALL PASS\n'

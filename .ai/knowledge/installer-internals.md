@@ -8,11 +8,13 @@ JS counterpart. If you change one, change the other and confirm the harness
 
 ## Source resolution (shell only)
 
-`install.sh` runs in two modes. If `template/.ai` and `agent-instructions.md` sit adjacent to the
-script (a local clone), it uses the script directory as `SRC` (the `SCRIPT_DIR` check at the top of `install.sh`). Otherwise — the
-`curl … | sh` case — it `mktemp -d`s a temp dir, downloads
+`install.sh` runs in two modes. Run as a file from its own source tree (`$0` is an `install.sh` with
+this installer's header, next to `template/.ai`, `agent-instructions.md` and dot-ai's `package.json`),
+it uses that tree as `SRC`. Otherwise it `mktemp -d`s a temp dir, downloads
 `github.com/$REPO/archive/refs/heads/$REF.tar.gz`, and untars with `--strip-components=1`
-(the `mktemp`/`curl` branch), cleaning up via an `EXIT` trap (`cleanup`).
+(the `mktemp`/`curl` branch), cleaning up via an `EXIT` trap (`cleanup`). Piped (`curl … | sh`), `$0`
+is only the shell's name, so the current folder is never a source, whatever it holds
+(`piped_case`, `clone_case`).
 
 `--help` is handled by a pre-scan *before* source resolution (the pre-scan loop) so it never triggers
 a download. `--version` is handled *after* resolution (the `--version` check), because the version is read
