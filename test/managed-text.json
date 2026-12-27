@@ -1,0 +1,62 @@
+{
+  "agent-instructions.md": {
+    "version": "1.3.1",
+    "sha256": "e2271282547b904ca341a260c7a5d4f2a3c899df5733f1f4b3021c05cae5c511"
+  },
+  "template/.ai/knowledge/README.md": {
+    "version": "1.3.1",
+    "sha256": "6bee4f3e87291e422154359138f09e82d422212928d394400bfa4feec0cefa24"
+  },
+  "template/.ai/guidelines/README.md": {
+    "version": "1.3.1",
+    "sha256": "6ee1d6d84764cd9a3a8e7041eb70bcd838d3d8e20c8a3e79bb54d1475cd02a2b"
+  },
+  "template/.ai/runbooks/README.md": {
+    "version": "1.3.1",
+    "sha256": "427ff00072d82fe6a026ba8d58e83a20694572e7eafaed874cf4373e8786340b"
+  },
+  "template/.ai/scripts/README.md": {
+    "version": "1.3.1",
+    "sha256": "602baafbcd1c5a80156e5f68d60703fa6124e6c54e9a0aa9bf5567de0179e114"
+  },
+  "template/.ai/templates/README.md": {
+    "version": "1.3.1",
+    "sha256": "21ae91d7a72638848bbae17ca1d049fe308d3ab4d797cb2f7d960d54dfe116bc"
+  },
+  "template/.ai/data/README.md": {
+    "version": "1.3.1",
+    "sha256": "fcfcacd0f6e636bdd5324023a91d1f0d51b00a3724d423542af629265048b47c"
+  },
+  "template/.ai/plans/README.md": {
+    "version": "1.3.1",
+    "sha256": "dfc0539ed10663090730c0490f059c1dae2be7c410826d844778d978acbfeb8b"
+  },
+  "template/.ai/audits/README.md": {
+    "version": "1.3.1",
+    "sha256": "92cd3e5a6cdd236a6e41d0bb99dbf1d64de7582b333b75fdcec19a9e7b6ce8e3"
+  },
+  "template/.ai/lessons/README.md": {
+    "version": "1.3.1",
+    "sha256": "112bfbe63ebb8269511efc27643b25a955e4540fab5735197d699d3e58f27fec"
+  },
+  "template/.ai/notes/README.md": {
+    "version": "1.3.1",
+    "sha256": "2f3eeb49cd2608039d97f38c6c8aefc0b9e9067f19e4a6be64b7ea15f0255e1c"
+  },
+  "template/.ai/context/README.md": {
+    "version": "1.3.1",
+    "sha256": "a57bef5ff0347ba2b671f88dc8ddc00dae831b8faf9deafbda9868c70e795f8b"
+  },
+  "template/.ai/archive/README.md": {
+    "version": "1.3.1",
+    "sha256": "7ba004cbf2c7c5d12be46e4ffe55e5bbd554b6f5eae7dccfa018002ef26f30b9"
+  },
+  "template/.ai/_incoming/README.md": {
+    "version": "1.3.1",
+    "sha256": "e76045d5bb3a34712ec3a4e21a06b5ecf02f9e59c6fac970a06da38aff4bae8c"
+  },
+  "template/.ai/templates/folder-README.md": {
+    "version": "1.3.1",
+    "sha256": "dfcfa4abac13e402e5591563667334ebef03edb2dbe485e82b4f414d55e85d7d"
+  }
+}

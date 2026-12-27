@@ -2,14 +2,13 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { BEGIN, END, inject, homeDir, writePlansSetting } = require('../lib/wiring');
+const { buildBlock, inject, homeDir, writePlansSetting } = require('../lib/wiring');
 
 // opts: { want:{claude,gemini,codex,global}, instructionsPath, dry, noPlans, wantPlans }
 // Injects the convention block into the selected tools at the chosen scope.
 function run(opts) {
   const { want, instructionsPath, dry } = opts;
-  const instructions = fs.readFileSync(instructionsPath, 'utf8').trimEnd();
-  const block = `${BEGIN}\n${instructions}\n${END}`;
+  const block = buildBlock(fs.readFileSync(instructionsPath, 'utf8'));
 
   const mdTarget = (file, subdir) => want.global ? path.join(homeDir(), subdir, file) : file;
   const codexHome = () => process.env.CODEX_HOME || path.join(homeDir(), '.codex');

@@ -8,11 +8,15 @@ JS counterpart. If you change one, change the other and confirm the harness
 
 ## Source resolution (shell only)
 
-`install.sh` runs in two modes. If `template/.ai` and `agent-instructions.md` sit adjacent to the
-script (a local clone), it uses the script directory as `SRC` (the `SCRIPT_DIR` check at the top of `install.sh`). Otherwise — the
-`curl … | sh` case — it `mktemp -d`s a temp dir, downloads
+`install.sh` runs in two modes. Run as a file from its own source tree (`$0` is an `install.sh` with
+this installer's header, next to `template/.ai`, `agent-instructions.md` and dot-ai's `package.json`),
+it uses that tree as `SRC`. Otherwise it `mktemp -d`s a temp dir, downloads
 `github.com/$REPO/archive/refs/heads/$REF.tar.gz`, and untars with `--strip-components=1`
-(the `mktemp`/`curl` branch), cleaning up via an `EXIT` trap (`cleanup`).
+(the `mktemp`/`curl` branch), cleaning up via an `EXIT` trap (`cleanup`). Piped (`curl … | sh`), `$0`
+is only the shell's name, so the current folder is never a source, whatever it holds
+(`piped_case`, `clone_case`). Run through a symlink in another folder, it downloads too instead of
+using the clone the link points to. A download that fails, or a source without `template/.ai` or with a
+missing or empty `agent-instructions.md`, stops the run before anything is written.
 
 `--help` is handled by a pre-scan *before* source resolution (the pre-scan loop) so it never triggers
 a download. `--version` is handled *after* resolution (the `--version` check), because the version is read
@@ -68,7 +72,9 @@ by `isManagedIncoming` in `src/commands/sync.js`).
 
 ## Block injection — the trickiest parity point
 
-Both build the same block: `BEGIN` marker, the contents of `agent-instructions.md`, `END` marker.
+Both build the same block: `BEGIN` marker, the contents of `agent-instructions.md`, a blank line,
+`END` marker. The blank line is how Prettier leaves it, so a formatter doesn't change the block
+(`buildBlock` in `src/lib/wiring.js`; the `printf` in `inject`).
 
 Both sides implement the **same line-based marker state machine**, not a regex against raw text, so
 they can't diverge on where a line boundary or `$` falls. Each record (line) is normalized the same
@@ -106,6 +112,19 @@ replacement. On success, the block's lines replace each `BEGIN…END` run in pla
 rejoined with `\n`; on structural failure it warns and returns without writing, and a multi-pair file
 gets the same duplicate-block warning as the shell side.
 
+**Writing in place.** Both runners write into the existing file, so a linked config file stays a
+link and its target is updated, a file keeps its mode, and a read-only file fails the run with a
+non-zero exit. In shell that is `cat "$tmp" > "$target"`, never `mv`, which would replace the link and
+leave the temp file's `0600` mode; the `jq` branch of `merge_json` does the same. The temp files are
+removed after each use, and by `cleanup` when a write fails or a signal stops the script (the `HUP`,
+`INT` and `TERM` traps call `exit`, because not every `sh` runs the `EXIT` trap on a signal).
+Guarded by `write_through_case` and `interrupt_case`.
+
+**Trimming is linear.** Lines come from files other people wrote, and a pattern like `/[ \t]+$/` takes
+quadratic time on a long run of blanks. So `norm` in `markers.js` trims by hand, and the awk programs
+share `AWK_LIB`, which strips only leading blanks and lets `is()` allow trailing ones. The link
+matching in `src/lib/index-section.js` is linear for the same reason.
+
 **The newline-separation parity** is the subtle part and has its own regression guard
 (`inject_newline_parity_case`, which diffs the two installers byte-for-byte). The agreed behavior:
 
@@ -120,9 +139,127 @@ gets the same duplicate-block warning as the shell side.
 If you touch newline handling on either side, run the parity case — it's the canary.
 
 Note the shell reads `agent-instructions.md` inline per-inject via `cat` inside the block-file
-construction in `inject`; JS reads it once into `instructions` with `.trimEnd()` and reuses it
-(`wire.run` in `src/commands/wire.js`; `sync.js` reads it separately). `runInit`/`runWire` in `cli.js` only build `want` and delegate. The `.trimEnd()` plus the shell's `printf '%s\n'` framing are what keep the marker
-lines aligned.
+construction in `inject`; JS builds the block once with `buildBlock`, which trims the end of the
+text, and reuses it (`wire.run` in `src/commands/wire.js`; `sync.js` builds its own). `runInit`/`runWire`
+in `cli.js` only build `want` and delegate. `.trimEnd()` there and `$(cat …)` plus `printf` here are
+what keep the marker lines aligned.
+
+## Version line and newer rules
+
+The first line inside every managed block is `<!-- .ai-version x.y.z -->`: the convention block
+(from `agent-instructions.md`) and each folder README under `template/.ai/`, including
+`templates/folder-README.md`. Both installers copy it as part of the text.
+
+The number is the release in which **that text** last changed, not the package version. Change it
+only when that text changes, and set it to the next release. No version line means older than any
+version. Only a whole line in exactly this form counts, and numbers are compared as numbers.
+
+[`../../test/managed-text.json`](../../test/managed-text.json) records each managed file's version
+and the SHA-256 of its text, so `test/template.test.js` fails when text changes without a new
+version. To update it: set the version line, format the text as Prettier's defaults would, then copy
+the version and the hash into the JSON. The hash covers the whole of `agent-instructions.md` and only
+the managed block of a README, with LF line endings. This prints the hashes:
+
+```sh
+node -e "const fs=require('fs'),c=require('crypto'),fr=require('./src/lib/folder-readme');for(const f of Object.keys(require('./test/managed-text.json'))){const t=fs.readFileSync(f,'utf8').replace(/\r\n/g,'\n');console.log(c.createHash('sha256').update(f==='agent-instructions.md'?t:fr.extractBlock(t)).digest('hex'),f)}"
+```
+
+**A newer block is never replaced.** When a config file's block has a higher version than the one
+shipped, `init`, `wire` and `install.sh` leave that file alone, print
+`skip: <file> has newer rules (x.y.z) — upgrade dot-ai`, and carry on with exit `0`. The shell side
+is `newer_rules` (awk), the JS side `newerThan` in `src/lib/version-line.js`; change both together.
+A malformed block is reported as malformed before any version is read.
+
+`sync` is stricter. Before writing anything it checks the config files and folder READMEs of the
+project, including folders this version doesn't ship; if any is newer it changes nothing there,
+prints `newer rules (x.y.z) — upgrade dot-ai; nothing changed in this project` and exits `1`;
+`--global` still updates the user-level files. A newer user-level file under `--global` is skipped
+on its own, also with exit `1`.
+dot-ai 1.3.0 and older don't know the version line and can still overwrite newer text.
+
+## Removing folders
+
+`sync` removes a folder that dot-ai doesn't ship only if nobody wrote anything in it: it is empty, or
+holds nothing but a `README.md` that is exactly a shipped text (a template, its managed block alone,
+or a v1.0.0 README) and a `.gitignore` that is empty or a shipped one (`pristineFiles` in
+`src/commands/sync.js`, `isPristine` in `src/lib/folder-readme.js`). An older or edited managed block
+doesn't count, so when in doubt the folder stays. The files are deleted by name and then the folder
+with `rmdir`, never recursively, so something added in between survives. `doctor` calls a folder
+stale by the same check (`staleFolders`). A submodule that isn't checked out is an empty folder too, so
+if there is a folder to remove, `sync` asks git once and keeps submodules.
+
+## Links inside `.ai/`
+
+A link can point anywhere, including in a project somebody else made, so `init`, `sync` and
+`install.sh` never write through a folder or `README.md` inside `.ai/` that is a link, and `sync`
+never prunes a linked folder. Both installers print `skip (link): <path>` (`isLink` in
+`src/lib/scaffold.js`; the `-L` checks in the scaffold loop).
+
+A `.ai` that is itself a link belongs to wherever the folder really is, so nothing is changed through
+it: all three print `skip (link): .ai -> <real path> — run dot-ai where the real folder is` and still
+update the project's config files (`skipLinked` in `src/lib/scaffold.js`). dot-ai only works on a
+folder named `.ai`, so if the real one has another name the line says to turn the link around
+(`linkAdvice`). `doctor` reads a linked `.ai`, but lists nothing that only a `sync` could fix.
+
+## Files that are not opened
+
+Config files, folder READMEs, `.gitignore`, index files, settings files and `.git` files are read only
+if they are regular files (or links to one) of at most 5 MB. Anything else is skipped with one line,
+`skip (not a regular file): …` or `skip (too large): …`; `doctor` lists it as something to tidy. The
+JS side is `src/lib/project-file.js`, and a test fails if another module reads a project file
+directly. The shell side is `readable`.
+
+## Output
+
+Everything the Node side prints goes through `src/lib/log.js`, one line per call, which replaces
+control characters: names, links and messages from a project can hold line breaks and escape codes.
+A test fails on a direct `console` call. In `install.sh`, pass such text through `printable`.
+
+## File-system errors
+
+When a file or folder can't be read or written, `init`, `wire` and `sync` print one line and exit `1`:
+`<command>: failed — <message>`, or `failed part-way` if something was already written
+(`orFail` in `bin/cli.js`; `sync --recursive` says the same per project, both through
+`src/lib/failure.js`). Any other error is a bug and keeps its stack trace. `install.sh` stops at the
+first failing command (`set -e`) with the system's own message, so here only the non-zero exit and
+the untouched file are the same.
+
+## Git calls
+
+Every git call goes through `git()` in `src/lib/git-ignore.js`. A project can come with a git repo
+planted inside `.ai/`, whose config names programs for git to run, and `doctor` and `index` run git
+there. `git()` passes these on every call:
+
+| Setting | Stops |
+|---|---|
+| `safe.bareRepository=explicit` (git 2.38+) | using a folder that is itself a bare repo |
+| `core.fsmonitor=false` | the `core.fsmonitor` program |
+| `GIT_NO_LAZY_FETCH=1` (git 2.45+) | a partial clone fetching missing objects, which can run `remote.*.uploadpack`, `core.sshCommand`, an `ext::` url or a credential program |
+| `GIT_ALLOW_PROTOCOL=none` | the same fetch on older git, which then can't connect |
+| `fetch.bundleURI=` | a bundle address, which is tried first and asks for passwords anyway |
+
+It also forces the C locale, because `doctor` matches one of git's messages. The `git log` call in
+`src/lib/housekeeping.js` adds `log.showSignature=false`, which stops the signature program. These
+cover `rev-parse`, `check-ignore`, `ls-files` and `log --name-only`; check what else a new subcommand
+can run before adding it. `git()` stops git after 10 seconds and doesn't ask again in that project.
+That is not the same as a project without git, since private files may be at stake. Nor is any other
+git error (a corrupt index, a refused owner): only git's own "not a git repository (or any of the
+parent directories)", without a `.git` at or above, means no repo (`failure()`). `classify()` returns
+`unsure`, and then `archive` refuses a private file, `index` leaves each public `README.md` as it is
+(exit `1`), `sync` keeps every unknown folder and `doctor` reports a problem.
+
+`check-ignore` fails as a whole if one path lies in a submodule. So `doctor` leaves out folders whose
+files the project's repo leaves alone (`isSeparate()`): submodules in its index, checked out or not,
+and repos that git confirms, as long as nothing in the folder is tracked (git adds files beside
+tracked ones whatever `.git` is there). A `.git` alone proves nothing. If the joint call still fails,
+it asks for each folder alone and reports the ones git can't check. Besides a made-up name per folder,
+it asks about the `_` paths that are there, at any depth, up to a limit (`privatePaths()`).
+
+`archive` asks about the file and its destination separately, each from `.ai/` and from its own
+folder (`fileStates()`). Only the project's repo decides: whether a file is committable already, and
+whether the destination is ignored.
+
+On git older than 2.38 the bare-repo setting has no effect.
 
 ## Path resolution and `--global`
 
@@ -152,11 +289,13 @@ see [`architecture.md`](./architecture.md)).
 engine at runtime: `jq`, else `node`, else `python3` (the engine probe at the top of `merge_json`). If none is available it
 **skips** rather than risk corrupting the file with naive text edits (the no-engine branch of `merge_json`). All three
 engines do the same thing: read (treating empty/missing as `{}`), set a possibly-nested dot-delimited
-key creating parents, write back pretty-printed with a trailing newline; invalid JSON is reported and
-skipped, not overwritten.
+key creating parents, write back pretty-printed with a trailing newline; invalid JSON, and valid JSON
+that is not an object, are reported and skipped, not overwritten. `engines_case` compares each engine
+with `cli.js` by hiding the others from `$PATH`.
 
 **JS (`mergeJsonSetting` + `setDeep`, `src/lib/wiring.js`).** Pure JS, no external engine. Same contract:
-empty/missing → `{}`, invalid JSON → `skip (invalid JSON)` and return, nested key via `setDeep`,
+empty/missing → `{}`, invalid JSON → `skip (invalid JSON)`, other JSON than an object →
+`skip (not a JSON object)`, nested key via `setDeep`,
 write `JSON.stringify(data, null, 2) + '\n'`.
 
 Per-tool wiring (`writePlansSetting` in `wiring.js`; the per-tool `merge_json` calls in `install.sh`):

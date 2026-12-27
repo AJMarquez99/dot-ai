@@ -1,3 +1,5 @@
+<!-- .ai-version 1.3.1 -->
+
 # The `.ai/` Project Directory Convention
 
 The `.ai/` directory is an agent-agnostic project directory for storing project-scoped intelligence,
@@ -30,22 +32,22 @@ workflows: `skills/` (codified workflows) and `agents/` (agent definitions).
 Every folder answers a distinct question. If you can't say which question a file answers, it's
 probably in the wrong place.
 
-| Folder | Answers | Distinct from |
-|---|---|---|
-| `knowledge/` | What is true / why | `context/` (live state, not durable truth) |
-| `guidelines/` | What rules we follow | `lessons/` (a rule not yet crystallized) |
-| `runbooks/` | **How** a task is performed (with judgment) | `scripts/` (runs), `skills/` (agent-invoked) |
-| `scripts/` | How, **automated** (deterministic, no judgment) | `runbooks/` (the non-automatable steps) |
-| `templates/` | What to start from (a blank to fill) | `data/` (concrete values consumed as-is) |
-| `data/` | What raw inputs exist | `templates/` (scaffolds, not values) |
-| `plans/` | What we intend to do | `audits/` (a point-in-time finding) |
-| `audits/` | What was true at time T | `knowledge/` (durable, not a dated snapshot) |
-| `lessons/` | What we just learned (→ becomes a guideline) | `notes/` (lessons are actionable rules) |
-| `notes/` | What might be worth a look later | `lessons/` (notes aren't actionable yet) |
-| `context/` | The live working state / handoff | `knowledge/` (context is disposable) |
+| Folder        | Answers                                         | Distinct from                                |
+| ------------- | ----------------------------------------------- | -------------------------------------------- |
+| `knowledge/`  | What is true / why                              | `context/` (live state, not durable truth)   |
+| `guidelines/` | What rules we follow                            | `lessons/` (a rule not yet crystallized)     |
+| `runbooks/`   | **How** a task is performed (with judgment)     | `scripts/` (runs), `skills/` (agent-invoked) |
+| `scripts/`    | How, **automated** (deterministic, no judgment) | `runbooks/` (the non-automatable steps)      |
+| `templates/`  | What to start from (a blank to fill)            | `data/` (concrete values consumed as-is)     |
+| `data/`       | What raw inputs exist                           | `templates/` (scaffolds, not values)         |
+| `plans/`      | What we intend to do                            | `audits/` (a point-in-time finding)          |
+| `audits/`     | What was true at time T                         | `knowledge/` (durable, not a dated snapshot) |
+| `lessons/`    | What we just learned (→ becomes a guideline)    | `notes/` (lessons are actionable rules)      |
+| `notes/`      | What might be worth a look later                | `lessons/` (notes aren't actionable yet)     |
+| `context/`    | The live working state / handoff                | `knowledge/` (context is disposable)         |
 
-**The how-triangle:** `scripts/` *runs*, `runbooks/` is *followed* (includes "if X looks wrong,
-stop"), and the optional `skills/` is *invoked by the agent*. A runbook commonly references a script
+**The how-triangle:** `scripts/` _runs_, `runbooks/` is _followed_ (includes "if X looks wrong,
+stop"), and the optional `skills/` is _invoked by the agent_. A runbook commonly references a script
 for its automatable steps.
 
 **Inbox → processed lifecycle:** `notes/` is the rawest inbox — a thought graduates into a `plan/`,
@@ -57,6 +59,7 @@ for its automatable steps.
 ## Version control
 
 One test: **is the content regenerable?**
+
 - **Non-regenerable** (human intent / derived truth) → **fully tracked.** Everything except
   `context/` and `_` entries. Transient ≠ untracked: `lessons/` and `notes/` are committed so they
   survive a fresh clone.
@@ -64,7 +67,7 @@ One test: **is the content regenerable?**
   contents.** This is `context/` only.
 - **Public repository?** Favor sharing over hiding — the convention assumes `.ai/` is committed and
   legible to anyone who clones the repo. Commit the shareable folders (`knowledge/`, `guidelines/`,
-  `runbooks/`) and write them *for* that audience. Keep anything personal or sensitive — scratch
+  `runbooks/`) and write them _for_ that audience. Keep anything personal or sensitive — scratch
   notes, secrets, half-formed drafts — local by prefixing the file or folder with `_`: the shipped
   `.ai/.gitignore` ignores anything starting with `_` (e.g. `knowledge/_secrets.md`, or a whole
   `_scratch/` dir). Don't prefix a file you intend to share. Gitignoring the whole `.ai/` directory
@@ -106,6 +109,7 @@ consulted on-task via its index; `archive/` by filename. Surface `notes/` only i
 
 **`_incoming/`** is the drop folder for files: a holding area, not storage. It is gitignored and may
 be missing.
+
 - At session start, list names only in the nearest layer; if files are waiting, say so in one line.
   Read them when the task needs them or the user asks to sort.
 - To sort: read each file, then propose a clear name and a destination: an `.ai/` folder, elsewhere in

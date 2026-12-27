@@ -3,10 +3,21 @@
 const fs = require('fs');
 const path = require('path');
 const { findRoot } = require('../lib/root');
-const { today, daysBetween } = require('../lib/dates');
+const { today, daysBetween, isRealDate } = require('../lib/dates');
+const { log } = require('../lib/log');
 
 const DATED = /^_?(\d{4}-\d{2}-\d{2})_/;
 const DEFAULT_DAYS = 90;
+
+// The dated entries of an archive/ folder older than `days`, except _retain ones
+// and names whose date isn't a real day: prune deletes what this returns.
+function expired(archiveDir, days, now) {
+  return fs.readdirSync(archiveDir)
+    .map((name) => ({ name, date: (DATED.exec(name) || [])[1] }))
+    .filter(({ name, date }) => date && isRealDate(date) && !name.includes('_retain'))
+    .map(({ name, date }) => ({ name, age: daysBetween(now, date) }))
+    .filter((e) => e.age > days);
+}
 
 // opts: { cwd, force, days, dry }  — prune is dry unless force is set.
 function run(opts) {
@@ -14,28 +25,22 @@ function run(opts) {
   const days = (opts.days != null) ? opts.days : DEFAULT_DAYS;
 
   const aiDir = findRoot(cwd);
-  if (!aiDir) { console.error('prune: no .ai/ directory found at or above the current directory.'); process.exit(2); }
+  if (!aiDir) { log('prune: no .ai/ directory found at or above the current directory.'); process.exit(2); }
   const archiveDir = path.join(aiDir, 'archive');
-  if (!fs.existsSync(archiveDir)) { console.error('prune: no archive/ directory; nothing to do.'); return; }
+  if (!fs.existsSync(archiveDir)) { log('prune: no archive/ directory; nothing to do.'); return; }
 
-  const now = today();
   let count = 0;
-  for (const name of fs.readdirSync(archiveDir)) {
-    if (name === 'README.md') continue;
-    const m = DATED.exec(name);
-    if (!m) continue;                       // undated -> ignore
-    if (name.includes('_retain')) continue; // exempt
-    const age = daysBetween(now, m[1]);
-    if (age <= days) continue;              // within retention window -> keep
+  for (const { name, age } of expired(archiveDir, days, today())) {
     const full = path.join(archiveDir, name);
-    if (!force) { console.error(`  would prune (${age}d old): ${name}`); count++; continue; }
+    if (!force) { log(`  would prune (${age}d old): ${name}`); count++; continue; }
     fs.rmSync(full, { recursive: true, force: true });
-    console.error(`  pruned (${age}d old): ${name}`);
+    log(`  pruned (${age}d old): ${name}`);
     count++;
   }
-  if (force) console.error(`\nPruned ${count} item(s).`);
-  else if (count) console.error(`\n${count} item(s) past the ${days}-day window. Re-run with --force to delete.`);
-  else console.error('Nothing to prune.');
+  if (force || count) log('');
+  if (force) log(`Pruned ${count} item(s).`);
+  else if (count) log(`${count} item(s) past the ${days}-day window. Re-run with --force to delete.`);
+  else log('Nothing to prune.');
 }
 
-module.exports = { run, DATED, DEFAULT_DAYS };
+module.exports = { run, expired, DATED, DEFAULT_DAYS };
