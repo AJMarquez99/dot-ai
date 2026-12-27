@@ -12,6 +12,7 @@ const path = require('path');
 const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 const PKG = require('../package.json');
 let failures = 0;
+process.env.DOT_AI_NO_UPDATE_CHECK = '1'; // no test may use the network
 
 function check(name, cond) {
   if (cond) { console.log(`ok: ${name}`); }
@@ -40,6 +41,9 @@ check('--version matches package.json', v.ok && v.stdout.trim() === PKG.version)
 // --help prints usage to stdout, exit 0.
 const h = run(['--help']);
 check('--help shows usage', h.ok && /Usage: dot-ai/.test(h.stdout));
+
+check('--help covers sync --global and the update check',
+  /with sync, update the rules there/.test(h.stdout) && /DOT_AI_NO_UPDATE_CHECK=1/.test(h.stdout));
 
 // --no-md scaffolds .ai/ and writes no MD.
 let d = tmp();

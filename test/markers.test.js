@@ -68,5 +68,47 @@ check('extractBlock returns first block with canonical markers, or null', () => 
   assert.strictEqual(m.extractBlock('none\n', B, E), null);
 });
 
+// Trimming and link matching must give what these regular expressions give, in linear time.
+// The limit is far above the usual few ms, for slow machines; quadratic code takes about a minute.
+const LONG = 400000;
+const fast = (name, fn) => check(`${name} in linear time`, () => {
+  const start = process.hrtime.bigint();
+  fn();
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  assert.ok(ms < 10000, `${ms} ms`);
+});
+// Every text of up to `max` characters from `chars`.
+function* texts(chars, max) {
+  let level = [''];
+  for (let n = 0; n <= max; n++) {
+    yield* level;
+    level = level.flatMap((t) => chars.map((c) => t + c));
+  }
+}
+check('norm gives the same as the trimming expression', () => {
+  const old = (r) => r.replace(/\r$/, '').replace(/^[ \t]+|[ \t]+$/g, '');
+  for (const t of texts([' ', '\t', 'a', '\r', '\u00a0'], 6)) assert.strictEqual(m.norm(t, 1), old(t), JSON.stringify(t));
+});
+fast('norm', () => m.norm(`a${' '.repeat(LONG)}b`, 1));
+fast('norm (all blank)', () => m.norm(' '.repeat(LONG), 1));
+
+const idx = require('../src/lib/index-section');
+check('link targets are the ones the expression finds', () => {
+  const old = (l) => (/\]\(([^)\s]+)\)/.exec(l) || [])[1];
+  for (const t of texts(['](', 'a', ')', ' '], 7)) assert.strictEqual(idx.linkTarget(t) || undefined, old(t), JSON.stringify(t));
+});
+check('topOf and normalizeRef give the same as their expressions', () => {
+  const oldTop = (r) => r.replace(/\/+$/, '').split('/')[0];
+  const oldHash = (r) => r.replace(/^\.\//, '').replace(/#.*$/, '');
+  for (const t of texts(['/', 'a', '#', '\u2028', '.'], 6)) {
+    assert.strictEqual(idx.topOf(t), oldTop(t), JSON.stringify(t));
+    assert.strictEqual(idx.normalizeRef(t), oldHash(t), JSON.stringify(t));
+  }
+});
+fast('linkTarget', () => idx.linkTarget(']('.repeat(LONG)));
+fast('topOf', () => idx.topOf(`${'/'.repeat(LONG)}a`));
+fast('normalizeRef', () => idx.normalizeRef(`${'#'.repeat(LONG)}\u2028`));
+fast('addEntries', () => idx.addEntries(`a${' '.repeat(LONG)}b`, ['x.md']));
+
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nMARKERS OK');
 process.exit(failures ? 1 : 0);

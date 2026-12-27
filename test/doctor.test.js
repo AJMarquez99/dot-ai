@@ -2,18 +2,15 @@
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
+const { CLI, tmp, scaffold, gitInit, doctorErr, addRow, incomingDir, incomingFile } = require('./doctor-fixtures');
 
-const CLI = path.join(__dirname, '..', 'bin', 'cli.js');
 let failures = 0;
 function check(name, fn) {
   try { fn(); console.log(`ok: ${name}`); }
   catch (e) { console.error(`FAIL: ${name}\n  ${e.message}`); failures++; }
 }
-function tmp() { return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dotai-doc-'))); }
-function scaffold(d) { execFileSync(process.execPath, [CLI, 'sync'], { cwd: d, stdio: 'ignore' }); }
 function doctor(cwd) {
   try {
     const buf = execFileSync(process.execPath, [CLI, 'doctor'],
@@ -46,7 +43,7 @@ check('doctor flags a .gitignore missing the _* rule', () => {
 
 d = tmp(); scaffold(d);
 fs.mkdirSync(path.join(d, '.ai', 'bogus'));
-fs.writeFileSync(path.join(d, '.ai', 'bogus', 'README.md'), '# x\n');
+fs.writeFileSync(path.join(d, '.ai', 'bogus', 'README.md'), fs.readFileSync(path.join(d, '.ai', 'data', 'README.md')));
 check('doctor reports a stale non-canonical folder', () => {
   const r = doctor(d);
   assert.ok(!r.ok, 'should exit non-zero');
@@ -73,18 +70,6 @@ check('doctor reports an ancestor .ai/ in the cascade', () => {
 });
 
 // --- _* rule: verified against git, not read from a file ---------------------
-function gitInit(dir) {
-  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
-}
-// doctor() above returns execFileSync's stdout, which is 'ignore' — so it cannot
-// observe stderr on a success exit. These checks assert on notes printed when
-// doctor passes, so they need the stream captured either way.
-function doctorErr(cwd, env) {
-  const r = spawnSync(process.execPath, [CLI, 'doctor'],
-    { cwd, encoding: 'utf8', env: env ? { ...process.env, ...env } : process.env });
-  return { ok: r.status === 0, stderr: (r.stderr || '') + (r.stdout || '') };
-}
-
 d = tmp(); scaffold(d);
 check('doctor reports a non-repo as a state, not a failure (exit 0)', () => {
   const r = doctorErr(d);
@@ -124,7 +109,8 @@ d = tmp(); gitInit(d); scaffold(d);
 check('doctor reports a git error as unverifiable, not as a non-repo', () => {
   const r = doctorErr(d, { GIT_DIR: path.join(d, 'nonexistent', '.git') });
   assert.ok(!/not a git repository —/.test(r.stderr), `must not claim a non-repo:\n${r.stderr}`);
-  assert.ok(/could not verify the _\* rule/.test(r.stderr), `should say it could not verify:\n${r.stderr}`);
+  assert.ok(/\u2717 could not check the _\* rule/.test(r.stderr), `should say it could not check:\n${r.stderr}`);
+  assert.ok(!r.ok, 'should exit non-zero');
 });
 
 d = tmp(); gitInit(d); scaffold(d);
@@ -159,16 +145,16 @@ d = tmp(); scaffold(d);
 check('fresh scaffold: no index warnings at all', () => {
   const r = doctorErr(d);
   assert.ok(r.ok, r.stderr);
-  assert.ok(!/TODO: describe|unlisted in index|index entry/.test(r.stderr), r.stderr);
+  assert.ok(!/TODO: describe|unlisted|index entry/.test(r.stderr), r.stderr);
 });
 
 d = tmp(); scaffold(d);
 fs.writeFileSync(path.join(d, '.ai', 'knowledge', 'new.md'), 'x\n');
-check('unlisted file is a warning, exit 0, with the index hint', () => {
+check('unlisted file is a to-do, exit 0, naming the index command', () => {
   const r = doctorErr(d);
   assert.ok(r.ok, `unlisted must not fail:\n${r.stderr}`);
-  assert.ok(/· unlisted in index: knowledge\/new\.md/.test(r.stderr), r.stderr);
-  assert.ok(/Run 'dot-ai index' to add missing rows/.test(r.stderr), r.stderr);
+  assert.ok(r.stderr.includes("  · 1 unlisted file(s) in knowledge/ — run 'dot-ai index'\n"), r.stderr);
+  assert.ok(!r.stderr.includes('new.md'), r.stderr);
 });
 
 d = tmp(); scaffold(d);
@@ -180,7 +166,6 @@ check('TODO: describe rows are a counted warning, exit 0', () => {
   assert.ok(/· 1 TODO: describe row\(s\) in knowledge\/README\.md/.test(r.stderr), r.stderr);
 });
 
-const addRow = (dd, folder, row) => fs.appendFileSync(path.join(dd, '.ai', folder, 'README.md'), `${row}\n`);
 d = tmp(); scaffold(d);
 addRow(d, 'knowledge', '| [gone.md](gone.md) | x |');
 check('stale entry fails', () => {
@@ -228,7 +213,7 @@ d = tmp(); gitInit(d); scaffold(d);
 fs.writeFileSync(path.join(d, '.ai', 'knowledge', 'z.md'), 'x\n');
 check('doctor with a broken GIT_DIR still runs index checks without crashing', () => {
   const r = doctorErr(d, { GIT_DIR: path.join(d, 'nonexistent', '.git') });
-  assert.ok(/unlisted in index: knowledge\/z\.md/.test(r.stderr), r.stderr);
+  assert.ok(/1 unlisted file\(s\) in knowledge\//.test(r.stderr), r.stderr);
 });
 
 // --- 1.2.0: plans-only layers, .ai/.ai file
@@ -317,8 +302,6 @@ check('dangling plans symlink does not crash doctor', () => {
 
 // --- 1.3.0: files waiting in _incoming/
 const WAITING = /waiting in _incoming\//;
-const incomingDir = (dd) => path.join(dd, '.ai', '_incoming');
-const incomingFile = (dd, name) => fs.writeFileSync(path.join(incomingDir(dd), name), 'x\n');
 const quiet = (dd) => {
   const r = doctorErr(dd);
   assert.ok(r.ok, `expected exit 0, got:\n${r.stderr}`);
@@ -335,7 +318,7 @@ check('doctor counts top-level entries waiting in _incoming/ (exit 0)', () => {
   const r = doctorErr(d);
   assert.ok(r.ok, r.stderr);
   assert.ok(r.stderr.includes('  \u00b7 3 item(s) waiting in _incoming/\n'), r.stderr);
-  assert.ok(r.stderr.indexOf('waiting in _incoming/') < r.stderr.indexOf('no problems found'), r.stderr);
+  assert.ok(r.stderr.indexOf('waiting in _incoming/') < r.stderr.indexOf('✓ structure is fine — 1 thing(s) to tidy up'), r.stderr);
 });
 
 fs.rmSync(path.join(d, '.ai', 'lessons'), { recursive: true });
@@ -373,6 +356,37 @@ d = tmp(); scaffold(d);
 fs.rmSync(incomingDir(d), { recursive: true, force: true });
 fs.symlinkSync(path.join(d, 'nowhere'), incomingDir(d));
 check('_incoming as a dangling symlink is silent', () => quiet(d));
+
+// sync adds nothing through a link, so doctor must not ask for it.
+const linkTo = (dd, rel, target) => {
+  fs.rmSync(path.join(dd, '.ai', rel), { recursive: true, force: true });
+  fs.symlinkSync(target, path.join(dd, '.ai', rel));
+};
+d = tmp(); scaffold(d);
+linkTo(d, 'context', tmp());
+linkTo(d, 'notes', tmp());
+const oldRules = tmp();
+fs.writeFileSync(path.join(oldRules, 'README.md'), '<!-- BEGIN .ai-folder -->\nOLD\n<!-- END .ai-folder -->\n\n## Index\n');
+linkTo(d, 'data', oldRules);
+const staleTarget = tmp();
+fs.writeFileSync(path.join(staleTarget, 'README.md'), '# x\n');
+fs.symlinkSync(staleTarget, path.join(d, '.ai', 'oldfolder'));
+check('linked folders: no missing files, old rules or stale folder reported', () => {
+  const r = doctorErr(d);
+  assert.ok(r.ok, r.stderr);
+  assert.ok(!/missing|out of date|stale/.test(r.stderr), r.stderr);
+});
+
+d = tmp(); scaffold(d);
+for (const rel of ['plans', 'data/README.md', '.gitignore', 'context/.gitignore']) linkTo(d, rel, 'nowhere');
+check('dangling links are to be fixed by hand, not by sync', () => {
+  const r = doctorErr(d);
+  assert.ok(!r.ok);
+  for (const rel of ['plans', 'data/README.md', '.gitignore', 'context/.gitignore']) {
+    assert.ok(r.stderr.includes(`broken link: .ai/${rel} — fix or remove it by hand`), `${rel}\n${r.stderr}`);
+  }
+  assert.ok(!/missing|dot-ai sync/.test(r.stderr), r.stderr);
+});
 
 console.log(failures ? `\n${failures} FAILURE(S)` : '\nDOCTOR OK');
 process.exit(failures ? 1 : 0);

@@ -21,4 +21,11 @@ function daysBetween(a, b) {
   return Math.round((da - db) / 86400000);
 }
 
-module.exports = { today, daysBetween };
+// False for a YYYY-MM-DD string that names no day (2026-99-99), or that Date
+// would roll over to another one (2026-02-30).
+function isRealDate(s) {
+  const ms = Date.parse(`${s}T00:00:00Z`);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().slice(0, 10) === s;
+}
+
+module.exports = { today, daysBetween, isRealDate };

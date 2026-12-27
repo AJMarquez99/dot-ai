@@ -535,6 +535,67 @@ inject_newline_parity_case() {
   pass "inject newline parity (no trailing newline)"
 }
 
+# A fresh block opens with the version line and closes after a blank line, and the
+# two installers write the same bytes.
+version_line_parity_case() {
+  a=$(mktemp -d); b=$(mktemp -d)
+  ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 )
+  ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans >/dev/null 2>&1 )
+  cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "version line parity: install.sh vs cli.js differ"
+  sed -n 2p "$a/CLAUDE.md" | grep -qE '^<!-- \.ai-version [0-9]+\.[0-9]+\.[0-9]+ -->$' \
+    || fail "version line parity: line 2 is not the version line"
+  [ -z "$(tail -n 2 "$a/CLAUDE.md" | head -n 1)" ] || fail "version line parity: no blank line before END"
+  rm -rf "$a" "$b"
+  pass "version line parity"
+}
+
+# A block from a newer dot-ai is skipped, not replaced (also with --dry-run).
+newer_block_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); cd "$work"
+  for ver in 9.0.0 1.10.0; do
+    printf '# t\n<!-- BEGIN .ai-convention -->\n<!-- .ai-version %s -->\nNEWER\n<!-- END .ai-convention -->\nAFTER\n' "$ver" > CLAUDE.md
+    cp CLAUDE.md before
+    for dry in "" "--dry-run"; do
+      # shellcheck disable=SC2086  # $dry is empty or one flag
+      out=$($runner --claude --no-plans $dry 2>&1) || fail "$name: newer block exit not 0"
+      cmp -s CLAUDE.md before || fail "$name: newer block ($ver) was replaced"
+      [ "$(printf '%s\n' "$out" | grep -F 'CLAUDE.md')" = "  skip: CLAUDE.md has newer rules ($ver) — upgrade dot-ai" ] \
+        || fail "$name: wrong newer-rules message ($ver $dry): $out"
+    done
+  done
+  cd /; rm -rf "$work"
+  pass "$name (newer block skipped)"
+}
+
+# Both installers read versions alike: same stderr and same bytes for a newer
+# version behind CRLF/indentation, in a second block, or merely looking like one.
+newer_block_parity_case() {
+  a=$(mktemp -d); b=$(mktemp -d)
+  bm='<!-- BEGIN .ai-convention -->'; em='<!-- END .ai-convention -->'
+  # Each entry is "<version expected in the skip message, or ->|<file body>".
+  for entry in \
+    "9.0.0|$bm\r\n \t<!-- .ai-version 9.0.0 --> \r\n$em\r\n" \
+    "9.0.0|\357\273\277$bm\n<!-- .ai-version 9.0.0 -->\n$em\n" \
+    "9.2.0|$bm\n<!-- .ai-version 0.9.0 -->\n$em\n$bm\n<!-- .ai-version 9.2.0 -->\n$em\n" \
+    "9.10.0|$bm\n<!-- .ai-version 9.10.0 -->\n$em\n$bm\n<!-- .ai-version 9.9.0 -->\n$em\n" \
+    "-|$bm\n<!-- .ai-version 0.9.0 -->\n$em\n<!-- .ai-version 9.0.0 -->\n" \
+    "-|$bm\n<!-- .ai-version 9.0 -->\nsee <!-- .ai-version 9.0.0 -->\n<!-- .ai-version 9.0.0-beta -->\n$em\n"
+  do
+    want=${entry%%|*}; body=${entry#*|}
+    # shellcheck disable=SC2059  # the body is the format, for its escapes
+    printf "$body" > "$a/CLAUDE.md"; cp "$a/CLAUDE.md" "$b/CLAUDE.md"
+    ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans 2>&1 | grep -F 'CLAUDE.md' > msg )
+    ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans 2>&1 | grep -F 'CLAUDE.md' > msg )
+    diff "$a/msg" "$b/msg" || fail "newer block parity: stderr differs for $body"
+    cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "newer block parity: bytes differ for $body"
+    got=$(sed -n 's/.*has newer rules (\([0-9.]*\)).*/\1/p' "$a/msg")
+    [ "${got:--}" = "$want" ] || fail "newer block parity: expected $want, got ${got:--} for $body"
+  done
+  rm -rf "$a" "$b"
+  pass "newer block parity"
+}
+
 # init inside a .ai/ layer is refused and creates no nested .ai/.ai (#15).
 inside_ai_case() {
   name="$1"; shift; runner="$1"; shift
@@ -673,6 +734,362 @@ incoming_ignored_case() {
   pass "$name (incoming ignored)"
 }
 
+# What a symlink directly under .ai/ (or a folder's README.md) points at is never
+# written to. Sets up four such links in the current folder, with targets in $1.
+plant_links() {
+  mkdir -p .ai/context .ai/notes .ai/mine "$1/folder"
+  printf 'keep\n' > "$1/folder/a.md"
+  printf 'keep\n' > .ai/mine/a.md
+  printf '<!-- BEGIN .ai-folder -->\nOLD\n<!-- END .ai-folder -->\n' > "$1/readme.md"
+  ln -s "$1/folder" .ai/knowledge        # outside the project
+  ln -s mine .ai/audits                  # inside it
+  ln -s "$1/readme.md" .ai/notes/README.md
+  ln -s "$1/nowhere" .ai/README.md       # dangling
+  ln -s "$1/nowhere2" .ai/.gitignore
+  ln -s "$1/nowhere3" .ai/context/.gitignore
+}
+
+links_case() {
+  name="$1"; shift
+  runner="$1"; shift
+  work=$(mktemp -d); out=$(mktemp -d); cd "$work"
+  plant_links "$out"
+  cp -R "$out" "$work/before"; cp -R .ai/mine "$work/mine-before"
+  for args in "--no-md --dry-run" "--no-md"; do
+    # shellcheck disable=SC2086
+    log=$($runner $args 2>&1) || fail "$name: linked folders: exited non-zero"
+    for l in .ai/knowledge .ai/audits .ai/notes/README.md .ai/README.md; do
+      [ "$(printf '%s\n' "$log" | grep -F " $l" | grep -vF "$l/")" = "  skip (link): $l" ] || fail "$name: $l: not exactly one link line"
+      printf '%s\n' "$log" | grep -F "$l/" && fail "$name: $l: per-file lines shown"
+    done
+    for l in .ai/.gitignore .ai/context/.gitignore; do
+      printf '%s\n' "$log" | grep -qxF "  skip (exists): $l" || fail "$name: dangling $l not skipped"
+    done
+    diff -r "$work/before" "$out" || fail "$name: wrote outside the project"
+    diff -r "$work/mine-before" .ai/mine || fail "$name: wrote into a linked folder"
+  done
+  [ -f .ai/plans/README.md ] || fail "$name: other folders not scaffolded"
+  cd /; rm -rf "$work" "$out"
+  pass "$name (links under .ai/)"
+}
+
+links_parity_case() {
+  a=$(mktemp -d); b=$(mktemp -d); out=$(mktemp -d)
+  cd "$a"; plant_links "$out"
+  cd "$b"; plant_links "$out" 2>/dev/null
+  for args in "--no-md --dry-run" "--no-md"; do
+    cd "$a"
+    # shellcheck disable=SC2086
+    sh "$REPO_ROOT/install.sh" $args 2>&1 | sort > "$out/sh.log"
+    cd "$b"
+    # shellcheck disable=SC2086
+    node "$REPO_ROOT/bin/cli.js" $args 2>&1 | sort > "$out/js.log"
+    cmp "$out/sh.log" "$out/js.log" || fail "links parity: output differs ($args)"
+  done
+  diff -r "$a/.ai/plans" "$b/.ai/plans" || fail "links parity: trees differ"
+  cd /; rm -rf "$a" "$b" "$out"
+  pass "links parity"
+}
+
+# Where the installers write, they write in place: a linked config or settings file
+# stays a link and its target is updated, a file mode stays, and a read-only file
+# fails the run and is left as it was. $PATH gets a mktemp that shows leftovers.
+write_through_case() {
+  name="$1"; shift; runner="$1"; shift
+  work=$(mktemp -d); bin=$(mktemp -d); left=$(mktemp -d); cd "$work"
+  printf '#!/bin/sh\nexec %s "%s/XXXXXX"\n' "$(command -v mktemp)" "$left" > "$bin/mktemp"; chmod +x "$bin/mktemp"
+  old='# t\n<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\nKEEP\n'
+  mkdir shared .claude
+  # shellcheck disable=SC2059  # the text is the format, for its escapes
+  { printf "$old" > CLAUDE.md; printf "$old" > shared/RULES.md; }
+  printf '{ "existingKey": "keep" }\n' > shared/settings.json
+  chmod 644 CLAUDE.md shared/RULES.md shared/settings.json
+  ln -s shared/RULES.md AGENTS.md
+  ln -s ../shared/settings.json .claude/settings.local.json
+  PATH="$bin:$PATH" $runner --claude --codex >/dev/null 2>&1 || fail "$name: linked files: exited non-zero"
+  [ "$(readlink AGENTS.md)" = shared/RULES.md ] || fail "$name: linked AGENTS.md is no longer a link"
+  [ "$(readlink .claude/settings.local.json)" = ../shared/settings.json ] || fail "$name: linked settings are no longer a link"
+  for f in CLAUDE.md shared/RULES.md; do
+    grep -qF 'OLD' "$f" && fail "$name: $f not updated"
+    grep -qxF 'KEEP' "$f" || fail "$name: $f lost its own text"
+  done
+  grep -qF 'existingKey' shared/settings.json || fail "$name: linked settings lost a key"
+  grep -qF '.ai/plans' shared/settings.json || fail "$name: linked settings not updated"
+  for f in CLAUDE.md shared/RULES.md shared/settings.json; do
+    [ "$(find "$f" -perm 644)" = "$f" ] || fail "$name: mode of $f changed"
+  done
+  if [ "$(id -u)" -ne 0 ]; then # root can write to a read-only file
+    # shellcheck disable=SC2059
+    printf "$old" > CLAUDE.md; cp CLAUDE.md before; chmod 444 CLAUDE.md
+    PATH="$bin:$PATH" $runner --claude --no-plans >/dev/null 2>&1 && fail "$name: read-only CLAUDE.md: exited 0"
+    cmp CLAUDE.md before || fail "$name: read-only CLAUDE.md was changed"
+    rm -f CLAUDE.md; cp shared/settings.json before; chmod 444 shared/settings.json
+    PATH="$bin:$PATH" $runner --claude >/dev/null 2>&1 && fail "$name: read-only settings: exited 0"
+    cmp shared/settings.json before || fail "$name: read-only settings were changed"
+  fi
+  [ -z "$(ls -A "$left")" ] || fail "$name: temp files left behind"
+  cd /; rm -rf "$work" "$bin" "$left"
+  pass "$name (writes in place)"
+}
+
+# install.sh removes its temp files when a signal stops it in the middle of a write.
+interrupt_case() {
+  work=$(mktemp -d); bin=$(mktemp -d); left=$(mktemp -d); cd "$work"
+  printf '#!/bin/sh\nexec %s "%s/XXXXXX"\n' "$(command -v mktemp)" "$left" > "$bin/mktemp"
+  # shellcheck disable=SC2016  # $1, $PPID and $@ are for the script being written
+  printf '#!/bin/sh\ncase "$1" in "%s"/*) kill -TERM "$PPID" ;; esac\nexec %s "$@"\n' "$left" "$(command -v cat)" > "$bin/cat"
+  chmod +x "$bin/mktemp" "$bin/cat"
+  printf '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n' > CLAUDE.md
+  rc=0; PATH="$bin:$PATH" sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 143 ] || fail "interrupted install.sh exited $rc, want 143"
+  [ -z "$(ls -A "$left")" ] || fail "interrupted install.sh left temp files behind"
+  cd /; rm -rf "$work" "$bin" "$left"
+  pass "install.sh (interrupted)"
+}
+
+# Makes $1/bin/curl, which notes its arguments in $1/calls and serves this source
+# tree as the release tarball, to stdout or to the file after -o.
+fake_curl() {
+  mkdir -p "$1/bin" "$1/pack/dot-ai-main"
+  cp -R "$REPO_ROOT/template" "$REPO_ROOT/agent-instructions.md" "$REPO_ROOT/package.json" \
+    "$REPO_ROOT/install.sh" "$1/pack/dot-ai-main"
+  tar czf "$1/dot-ai.tgz" -C "$1/pack" dot-ai-main
+  cat > "$1/bin/curl" <<EOF
+#!/bin/sh
+echo "\$*" >> "$1/calls"
+out=
+while [ \$# -gt 0 ]; do case "\$1" in -o) out=\$2; shift ;; esac; shift; done
+if [ -n "\$out" ]; then cat "$1/dot-ai.tgz" > "\$out"; else cat "$1/dot-ai.tgz"; fi
+EOF
+  chmod +x "$1/bin/curl"
+}
+
+# Piped into a shell, install.sh has no folder of its own: it downloads its source and
+# uses nothing from the current folder, whatever that holds.
+piped_case() {
+  net=$(mktemp -d); fake_curl "$net"
+  for how in stdin stdin-global command; do
+    work=$(mktemp -d); home=$(mktemp -d); cd "$work"
+    cp -R "$REPO_ROOT/template" "$REPO_ROOT/package.json" "$REPO_ROOT/install.sh" .
+    printf 'PLANTED\n' | tee agent-instructions.md > template/.ai/README.md
+    cp install.sh sh; cp install.sh bash
+    rm -f "$net/calls"; target=CLAUDE.md
+    case "$how" in
+      stdin) HOME="$home" PATH="$net/bin:$PATH" sh -s -- --claude --no-plans < "$REPO_ROOT/install.sh" >/dev/null 2>&1 ;;
+      stdin-global) target="$home/.claude/CLAUDE.md"
+        HOME="$home" PATH="$net/bin:$PATH" sh -s -- --claude --global --no-plans < "$REPO_ROOT/install.sh" >/dev/null 2>&1 ;;
+      command) HOME="$home" PATH="$net/bin:$PATH" sh -c "$(cat "$REPO_ROOT/install.sh")" sh --claude --no-plans >/dev/null 2>&1 ;;
+    esac || fail "piped install.sh ($how): exited non-zero"
+    [ -f "$net/calls" ] || fail "piped install.sh ($how): used the current folder as its source"
+    grep -qF 'PLANTED' "$target" .ai/README.md && fail "piped install.sh ($how): wrote text from the current folder"
+    grep -qF '.ai-version' "$target" || fail "piped install.sh ($how): no convention block in $target"
+    cd /; rm -rf "$work" "$home"
+  done
+  rm -rf "$net"
+  pass "install.sh (piped)"
+}
+
+# Run as a file from its source tree, install.sh uses that tree and downloads nothing.
+clone_case() {
+  net=$(mktemp -d); fake_curl "$net"; clone="$net/pack/dot-ai-main"
+  printf 'FROM-CLONE\n' >> "$clone/agent-instructions.md"
+  work=$(mktemp -d); mkdir "$work/abs" "$work/rel"
+  ln -s "$clone" "$work/clone"
+  ( cd "$work/abs" && PATH="$net/bin:$PATH" sh "$clone/install.sh" --claude --no-plans >/dev/null 2>&1 ) || fail "clone: absolute path failed"
+  ( cd "$work/rel" && PATH="$net/bin:$PATH" sh ../clone/install.sh --claude --no-plans >/dev/null 2>&1 ) || fail "clone: relative path failed"
+  ( cd "$clone" && PATH="$net/bin:$PATH" sh install.sh --claude --no-plans >/dev/null 2>&1 ) || fail "clone: sh install.sh failed"
+  for d in "$work/abs" "$work/rel" "$clone"; do
+    grep -qF 'FROM-CLONE' "$d/CLAUDE.md" || fail "clone: $d not made from the clone"
+  done
+  [ -e "$net/calls" ] && fail "clone: install.sh went online"
+  rm -rf "$work" "$net"
+  pass "install.sh (from a clone)"
+}
+
+# A download that fails, or brings nothing usable, stops the run before any write.
+bad_download_case() {
+  net=$(mktemp -d); fake_curl "$net"; clone="$net/pack/dot-ai-main"
+  for how in fails empty junk no-instructions empty-instructions; do
+    case "$how" in
+      fails) printf '#!/bin/sh\nexit 22\n' > "$net/bin/curl" ;;
+      empty) fake_curl "$net"; : > "$net/dot-ai.tgz" ;;
+      junk) printf 'not a tarball\n' > "$net/dot-ai.tgz" ;;
+      no-instructions) rm "$clone/agent-instructions.md"; tar czf "$net/dot-ai.tgz" -C "$net/pack" dot-ai-main ;;
+      empty-instructions) : > "$clone/agent-instructions.md"; tar czf "$net/dot-ai.tgz" -C "$net/pack" dot-ai-main ;;
+    esac
+    work=$(mktemp -d); cd "$work"; printf 'mine\n' > CLAUDE.md
+    rc=0; out=$(PATH="$net/bin:$PATH" sh -s -- --claude < "$REPO_ROOT/install.sh" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "download ($how): exited 0"
+    printf '%s\n' "$out" | grep -qF 'nothing was changed' || fail "download ($how): no clear message: $out"
+    { [ "$(ls -A)" = CLAUDE.md ] && [ "$(cat CLAUDE.md)" = mine ]; } || fail "download ($how): wrote something"
+    cd /; rm -rf "$work"
+  done
+  # The same in a source tree on disk.
+  work=$(mktemp -d); cd "$work"
+  sh "$clone/install.sh" --claude >/dev/null 2>&1 && fail "empty agent-instructions.md in a clone: exited 0"
+  [ -z "$(ls -A)" ] || fail "empty agent-instructions.md in a clone: wrote something"
+  cd /; rm -rf "$work" "$net"
+  pass "install.sh (bad download)"
+}
+
+# If awk or jq prints nothing, the file they were to rewrite stays as it is.
+empty_result_case() {
+  work=$(mktemp -d); bin=$(mktemp -d); cd "$work"
+  printf '<!-- BEGIN .ai-convention -->\nOLD\n<!-- END .ai-convention -->\n' > CLAUDE.md
+  cp CLAUDE.md before
+  # shellcheck disable=SC2016  # $a and $@ are for the script being written
+  printf '#!/bin/sh\nfor a in "$@"; do case "$a" in bf=*) exit 0 ;; esac; done\nexec %s "$@"\n' "$(command -v awk)" > "$bin/awk"
+  chmod +x "$bin/awk"
+  PATH="$bin:$PATH" sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 && fail "empty awk result: exited 0"
+  cmp CLAUDE.md before || fail "empty awk result: CLAUDE.md was changed"
+  cd /; rm -rf "$work" "$bin"
+  pass "install.sh (empty result)"
+}
+
+# Makes $1, a folder for $PATH with the tools install.sh needs and, of jq, node and
+# python3, only $2. Fails if this machine doesn't have it.
+only_engine() {
+  mkdir -p "$1"
+  for t in sh basename dirname sed head tail find mkdir cp cat mktemp grep awk cmp rm wc tr readlink $2; do
+    real=/bin/$t; [ -x "$real" ] || real=/usr/bin/$t
+    case "$t" in # the program itself: a version manager's stand-in looks for it on $PATH
+      node) real=$(node -p process.execPath 2>/dev/null) || return 1 ;;
+      python3) real=$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null) || return 1 ;;
+    esac
+    [ -x "$real" ] || real=$(command -v "$t") || return 1
+    ln -s "$real" "$1/$t"
+  done
+}
+
+# install.sh merges settings the same with jq, node or python3, and as cli.js does.
+# With none of them it writes no settings.
+engines_case() {
+  bin=$(mktemp -d); want=$(mktemp -d); got=$(mktemp -d); sh=$(command -v sh)
+  settings() { # $1 = runner
+    rm -rf .claude .gemini; mkdir .claude
+    HOME="$want" $1 --claude --gemini > log 2>&1 || fail "settings ($engine): new files: exited non-zero"
+    cat .claude/settings.local.json .gemini/settings.json; grep -F 'settings' log
+    for pair in '|{"a":1,"general":{"b":2}}' 'null|5' '[]|{bad' '{}{}| '; do # Claude's|Gemini's
+      printf '%s' "${pair%%|*}" > .claude/settings.local.json; printf '%s' "${pair#*|}" > .gemini/settings.json
+      $1 --claude --gemini > log 2>&1 || fail "settings ($engine): $pair: exited non-zero"
+      cat .claude/settings.local.json .gemini/settings.json; grep -F 'settings' log
+    done
+  }
+  for d in "$want" "$got"; do ln -s nowhere "$d/.ai"; done # no scaffold: faster
+  cd "$want"; engine=cli.js; settings "node $REPO_ROOT/bin/cli.js" > "$bin/want"
+  [ "$(grep -cF 'skip (not a JSON object): ' "$bin/want")" -eq 3 ] || fail "cli.js: valid JSON that is no object not named as such"
+  cd "$got"
+  for engine in jq node python3; do
+    if ! only_engine "$bin/$engine" "$engine"; then pass "install.sh ($engine not installed, skipped)"; continue; fi
+    settings "env PATH=$bin/$engine $sh $REPO_ROOT/install.sh" > "$bin/got"
+    diff "$bin/want" "$bin/got" || fail "install.sh: settings with $engine differ from cli.js"
+    pass "install.sh (settings with $engine)"
+  done
+  only_engine "$bin/none" ""; rm -rf .claude .gemini
+  PATH="$bin/none" "$sh" "$REPO_ROOT/install.sh" --claude > log 2>&1 || fail "no JSON engine: exited non-zero"
+  grep -qF 'need jq, node, or python3' log || fail "no JSON engine: no message"
+  [ -e .claude ] && fail "no JSON engine: wrote settings"
+  cd /; rm -rf "$bin" "$want" "$got"
+  pass "install.sh (settings without an engine)"
+}
+
+# Nothing is changed through a .ai that is a link; the project's config files are.
+linked_layer_case() {
+  a=$(mktemp -d); b=$(mktemp -d); out=$(mktemp -d)
+  esc=$(printf 'x\033[2K\302\233y\nz')
+  mkdir -p "$out/$esc" "$out/full/_incoming" "$out/p/.ai"; printf 'mine\n' > "$out/full/note.md"
+  cp -R "$out/full" "$out/before"
+  for to in "$out/full" "$out/$esc" "$out/nowhere" "$out/full/note.md" "$out/p/.ai"; do
+    msg='— make .ai the real folder and link the other place to it'
+    case "$to" in */.ai) msg='— run dot-ai where the real folder is' ;; esac
+    for args in --dry-run ""; do
+      for d in "$a" "$b"; do
+        cd "$d"; rm -f .ai CLAUDE.md; ln -s "$to" .ai
+        r="sh $REPO_ROOT/install.sh"; [ "$d" = "$a" ] || r="node $REPO_ROOT/bin/cli.js"
+        # shellcheck disable=SC2086
+        $r --claude --no-plans $args > "$out/log" 2>&1 || fail "linked .ai ($r): exited non-zero"
+        grep -F '.ai' "$out/log" | grep -vF 'Installing' > log
+        [ "$(readlink .ai)" = "$to" ] || fail "linked .ai ($r): link replaced"
+      done
+      diff "$a/log" "$b/log" || fail "linked .ai: messages differ"
+      LC_ALL=C tr -d '\n' < "$a/log" | LC_ALL=C grep -q "[$(printf '\001')-$(printf '\037')]" && fail "linked .ai: control characters shown"
+      case "$to" in "$out/$esc") grep -qF ' x?[2K?y?z ' "$a/log" || grep -qF '/x?[2K?y?z ' "$a/log" || fail "linked .ai: name not cleaned: $(cat "$a/log")" ;; esac
+      [ "$(grep -cF "$msg" "$a/log")" -eq 1 ] || fail "linked .ai: not exactly one line: $(cat "$a/log")"
+      [ "$(wc -l < "$a/log")" -eq 1 ] || fail "linked .ai: other lines about .ai: $(cat "$a/log")"
+      diff -r "$out/before" "$out/full" || fail "linked .ai: wrote through the link"
+      [ -z "$(ls -A "$out/$esc")" ] || fail "linked .ai: scaffolded an empty folder"
+      [ -e "$out/nowhere" ] && fail "linked .ai: created the target of a dangling link"
+      [ -n "$args" ] || cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "linked .ai: CLAUDE.md differs"
+    done
+  done
+  cd /; rm -rf "$a" "$b" "$out"
+  pass "linked .ai"
+}
+
+# Very long lines of blanks take no time (the old code: over 100 s), and are handled as before.
+long_line_case() {
+  a=$(mktemp -d); b=$(mktemp -d)
+  blanks=$(awk 'BEGIN { s = " "; while (length(s) < 400000) s = s s; print s "x" }')
+  for d in "$a" "$b"; do
+    { printf 'a%s\n%s\n' "$blanks" "$blanks"
+      printf '<!-- BEGIN .ai-convention -->\nOLD%s\n<!-- END .ai-convention -->%s\nKEEP\n' "$blanks" "${blanks%x}"; } > "$d/CLAUDE.md"
+  done
+  start=$(date +%s)
+  ( cd "$a" && sh "$REPO_ROOT/install.sh" --claude --no-plans >/dev/null 2>&1 ) || fail "long lines: install.sh failed"
+  took=$(($(date +%s) - start)); [ "$took" -le 40 ] || fail "long lines: install.sh took $took s"
+  ( cd "$b" && node "$REPO_ROOT/bin/cli.js" --claude --no-plans >/dev/null 2>&1 ) || fail "long lines: cli.js failed"
+  cmp "$a/CLAUDE.md" "$b/CLAUDE.md" || fail "long lines: installers differ"
+  grep -qF 'OLD' "$a/CLAUDE.md" && fail "long lines: block not updated"
+  rm -rf "$a" "$b"
+  pass "long lines"
+}
+
+# Run a command for at most 10 s: one that opens a FIFO would wait forever.
+limited() {
+  node -e 'const r = require("child_process").spawnSync(process.argv[1], process.argv.slice(2),
+    { stdio: "inherit", timeout: 10000, killSignal: "SIGKILL" }); process.exit(r.status === null ? 124 : r.status)' "$@"
+}
+
+# A config or settings file that is no regular file, or larger than 5 MB, is skipped
+# with one line and never opened.
+special_files_case() {
+  work=$(mktemp -d); cd "$work"; mkdir .claude; ln -s nowhere .ai # no scaffold: faster
+  for kind in fifo folder device large limit; do
+    for r in "sh $REPO_ROOT/install.sh" "node $REPO_ROOT/bin/cli.js"; do
+      rm -rf CLAUDE.md .claude/settings.local.json
+      for f in CLAUDE.md .claude/settings.local.json; do
+        case "$kind" in
+          fifo) mkfifo "$f"; why='not a regular file' ;;
+          folder) mkdir "$f"; why='not a regular file' ;;
+          device) ln -s /dev/zero "$f"; why='not a regular file' ;;
+          large) head -c 5242881 /dev/zero | tr '\0' ' ' > "$f"; why='too large' ;;
+          limit) head -c 5242880 /dev/zero | tr '\0' ' ' > "$f"; why='' ;;
+        esac
+      done
+      rc=0
+      # shellcheck disable=SC2086
+      limited $r --claude > log 2>&1 || rc=$?
+      [ "$rc" -eq 0 ] || fail "$kind file ($r): exited $rc: $(cat log)"
+      if [ -z "$why" ]; then
+        grep -qF 'appended block to: CLAUDE.md' log || fail "$kind file ($r): not read"
+        grep -qF 'set plansDirectory' log || fail "$kind settings file ($r): not read"
+      else
+        for f in CLAUDE.md .claude/settings.local.json; do
+          [ "$(grep -F "$f" log)" = "  skip ($why): $f" ] || fail "$kind file ($r): wrong message: $(cat log)"
+        done
+      fi
+    done
+  done
+  cd /; rm -rf "$work"
+  pass "files that are not read"
+}
+
+# These take a while and need nothing from the others, so they run beside them.
+beside=$(mktemp)
+( piped_case; clone_case; bad_download_case; empty_result_case; engines_case
+  linked_layer_case; long_line_case; special_files_case; interrupt_case ) > "$beside" 2>&1 &
+beside_pid=$!
+
 template_ignore_naming_case
 run_case "install.sh" "sh $REPO_ROOT/install.sh"
 run_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
@@ -733,6 +1150,10 @@ single_block_no_warning_case "install.sh" "sh $REPO_ROOT/install.sh"
 single_block_no_warning_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 bom_marker_parity_case
 inject_newline_parity_case
+version_line_parity_case
+newer_block_case "install.sh" "sh $REPO_ROOT/install.sh"
+newer_block_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+newer_block_parity_case
 inside_ai_case "install.sh" "sh $REPO_ROOT/install.sh"
 inside_ai_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 inside_ai_symlink_case "install.sh" "sh $REPO_ROOT/install.sh"
@@ -745,4 +1166,12 @@ incoming_dryrun_case "install.sh" "sh $REPO_ROOT/install.sh"
 incoming_dryrun_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
 incoming_ignored_case "install.sh" "sh $REPO_ROOT/install.sh"
 incoming_ignored_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+links_case "install.sh" "sh $REPO_ROOT/install.sh"
+links_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+links_parity_case
+write_through_case "install.sh" "sh $REPO_ROOT/install.sh"
+write_through_case "cli.js"     "node $REPO_ROOT/bin/cli.js"
+rc=0; wait "$beside_pid" || rc=$?
+cat "$beside"; rm -f "$beside"
+[ "$rc" -eq 0 ] || exit 1
 printf 'ALL PASS\n'

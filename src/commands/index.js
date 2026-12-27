@@ -5,22 +5,26 @@ const path = require('path');
 const { findRoot } = require('../lib/root');
 const { FOLDERS, OPTIONAL_FOLDERS, UNINDEXED, INCOMING, FOLDER_ANSWERS } = require('../lib/structure');
 const idx = require('../lib/index-section');
-const { publicIgnored } = require('../lib/git-ignore');
+const { publicIgnored, GIT_HELP } = require('../lib/git-ignore');
+const { log } = require('../lib/log');
+const { unusable, skipLine, readProjectFile } = require('../lib/project-file');
 
 // Report private / stale / gitignored-link entries, then add rows for unlisted `entries`.
 function updateIndexFile(dir, file, seed, entries, ignored, publicFile, dry) {
   const rel = path.relative(process.cwd(), file);
+  const why = unusable(file);
+  if (why) { log(`  ${skipLine(why, rel)}`); return; }
   const exists = fs.existsSync(file);
-  const raw = exists ? fs.readFileSync(file, 'utf8') : seed;
+  const raw = exists ? readProjectFile(file) : seed;
   const crlf = /\r\n/.test(raw); // write back with the file's own line endings
   const cur = raw.replace(/\r\n/g, '\n');
   const a = idx.auditIndex({
     text: cur, entries, ignored, isPublic: publicFile,
     exists: (top) => fs.existsSync(path.join(dir, top)),
   });
-  for (const r of a.privateEntries) console.error(`  private entry in public index: ${r} (${rel})`);
-  for (const r of a.stale) console.error(`  stale index entry: ${r} (${rel})`);
-  for (const r of a.linkedIgnored) console.error(`  linked entry is gitignored: ${r} (${rel}) — make it a name-only (local) row`);
+  for (const r of a.privateEntries) log(`  private entry in public index: ${r} (${rel})`);
+  for (const r of a.stale) log(`  stale index entry: ${r} (${rel})`);
+  for (const r of a.linkedIgnored) log(`  linked entry is gitignored: ${r} (${rel}) — make it a name-only (local) row`);
   const { missing } = a;
   if (exists && missing.length === 0) return;
   const next = idx.addEntries(cur, missing, {
@@ -28,9 +32,9 @@ function updateIndexFile(dir, file, seed, entries, ignored, publicFile, dry) {
     isLocal: (n) => ignored.has(n),
   });
   const what = exists ? `add ${missing.length} index row(s) to` : `create (${missing.length} row(s))`;
-  if (dry) { console.error(`  would ${what}: ${rel}`); return; }
+  if (dry) { log(`  would ${what}: ${rel}`); return; }
   fs.writeFileSync(file, crlf ? next.replace(/\n/g, '\r\n') : next);
-  console.error(`  ${exists ? `added ${missing.length} index row(s) to` : `created (${missing.length} row(s))`}: ${rel}`);
+  log(`  ${exists ? `added ${missing.length} index row(s) to` : `created (${missing.length} row(s))`}: ${rel}`);
 }
 
 // Fill the generic folder-README template for `name`: heading plus a real Answers
@@ -50,18 +54,19 @@ function indexFolder(aiDir, name, templateAiDir, opts, state) {
   let seed = fs.readFileSync(seedPath, 'utf8').replace(/\r\n/g, '\n');
   if (!usingOwn) seed = seedFolderReadme(seed, name);
   const pubGit = publicIgnored(dir, pub);
-  if (pubGit.note && !state.gitNoted) {
-    console.error(`  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
+  if (pubGit.unsure) state.unsure.push({ name, reason: pubGit.note });
+  else if (pubGit.note && !state.gitNoted) {
+    log(`  note: git status unavailable (${pubGit.note}) — gitignored files are indexed as links`);
     state.gitNoted = true;
   }
-  updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
+  if (!pubGit.unsure) updateIndexFile(dir, path.join(dir, 'README.md'), seed, pub, pubGit.ignored, true, opts.dry);
   const privFile = path.join(dir, '_README.md');
   if (opts.private || fs.existsSync(privFile)) {
     updateIndexFile(dir, privFile, idx.privateSeed(), priv, new Set(), false, opts.dry);
   }
 }
 
-function fail(msg) { console.error(`index: ${msg}`); process.exit(2); }
+function fail(msg) { log(`index: ${msg}`); process.exit(2); }
 
 // opts: { cwd, templateAiDir, folder, private, dry }
 function run(opts) {
@@ -83,9 +88,14 @@ function run(opts) {
     names = [...FOLDERS, ...OPTIONAL_FOLDERS]
       .filter((f) => !UNINDEXED.includes(f) && fs.existsSync(path.join(aiDir, f)));
   }
-  console.error(`Indexing ${aiDir}…`);
-  const state = { gitNoted: false }; // one git-unavailable note per run
+  log(`Indexing ${aiDir}…`);
+  const state = { gitNoted: false, unsure: [] }; // one git-unavailable note per run
   for (const n of names) indexFolder(aiDir, n, opts.templateAiDir, opts, state);
+  if (state.unsure.length) {
+    const what = state.unsure.length === names.length ? 'no README.md updated' : `README.md not updated in ${state.unsure.map((u) => `${u.name}/`).join(', ')}`;
+    log(`  ${what}: private files could end up in it (${state.unsure[0].reason}) — ${GIT_HELP}`);
+    process.exitCode = 1;
+  }
 }
 
 module.exports = { run };

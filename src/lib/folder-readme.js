@@ -3,6 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const markers = require('./markers');
+const { log } = require('./log');
+const { unusable, skipLine, readProjectFile } = require('./project-file');
 
 // Folder READMEs = a convention-managed block (refreshed by `sync`) + user-owned
 // remainder (the ## Index and any project prose). Same idea as the .ai-convention
@@ -46,27 +48,41 @@ function planRefresh(current, template, legacy) {
   return { action: 'customized', text: cur, blocks: 0 };
 }
 
-// Apply planRefresh to a README on disk. Returns the action (or 'missing').
+// Apply planRefresh to a README on disk. Returns the action (or 'missing' or 'skipped').
 function refreshReadme(readmePath, templatePath, folder, dry) {
   if (!fs.existsSync(readmePath)) return 'missing';
-  const raw = fs.readFileSync(readmePath, 'utf8');
+  const rel = path.relative(process.cwd(), readmePath);
+  const why = unusable(readmePath);
+  if (why) { log(`  ${skipLine(why, rel)}`); return 'skipped'; }
+  const raw = readProjectFile(readmePath);
   const { action, text, blocks } = planRefresh(
     raw, fs.readFileSync(templatePath, 'utf8'), legacyText(folder));
-  const rel = path.relative(process.cwd(), readmePath);
-  if (blocks > 1) console.error(`  warning: ${blocks} managed blocks in ${rel} — remove the extras by hand`);
+  if (blocks > 1) log(`  warning: ${blocks} managed blocks in ${rel} — remove the extras by hand`);
   if (action === 'malformed') {
-    console.error(`  warning: ${rel} has an incomplete or malformed .ai-folder block — not modified`);
+    log(`  warning: ${rel} has an incomplete or malformed .ai-folder block — not modified`);
     return action;
   }
   if (action === 'customized') {
-    console.error(`  skip (customized README, no managed block): ${rel}`);
+    log(`  skip (customized README, no managed block): ${rel}`);
   } else if (action !== 'unchanged') {
     const verb = action === 'migrated' ? 'migrate' : 'update';
-    if (dry) { console.error(`  would ${verb} README block: ${rel}`); return action; }
+    if (dry) { log(`  would ${verb} README block: ${rel}`); return action; }
     fs.writeFileSync(readmePath, /\r\n/.test(raw) ? text.replace(/\n/g, '\r\n') : text); // keep the file's EOL
-    console.error(`  ${action} README block: ${rel}`);
+    log(`  ${action} README block: ${rel}`);
   }
   return action;
 }
 
-module.exports = { FOLDER_BEGIN, FOLDER_END, extractBlock, legacyText, planRefresh, refreshReadme };
+// Is `text` a README just as dot-ai wrote it, with nothing of the user's: one of the
+// `shipped` templates, its managed block alone, or a v1.0.0 README? Anything else,
+// an older or changed block included, may hold somebody's words.
+function isPristine(text, shipped) {
+  const known = [
+    ...shipped.flatMap((tpl) => [lf(tpl), extractBlock(tpl)]),
+    ...fs.readdirSync(LEGACY_DIR).map((f) => legacyText(path.basename(f, '.md'))),
+  ];
+  const own = lf(text).trimEnd();
+  return known.some((k) => k && k.trimEnd() === own);
+}
+
+module.exports = { FOLDER_BEGIN, FOLDER_END, extractBlock, isPristine, legacyText, planRefresh, refreshReadme };

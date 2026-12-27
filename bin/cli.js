@@ -19,6 +19,9 @@ const doctorCmd = require('../src/commands/doctor');
 const contextCmd = require('../src/commands/context');
 const promoteCmd = require('../src/commands/promote');
 const indexCmd = require('../src/commands/index');
+const recursiveCmd = require('../src/commands/recursive');
+const { log, logError } = require('../src/lib/log');
+const { watchWrites, failureText, isFileError } = require('../src/lib/failure');
 
 const SUBCOMMANDS = new Set(['init', 'wire', 'sync', 'archive', 'prune', 'doctor', 'context', 'resolve', 'promote', 'index']);
 
@@ -28,7 +31,7 @@ function usage() {
 Commands:
   init           Scaffold .ai/ and optionally wire agent config (default)
   wire           Inject/update the convention block into agent config only
-  sync           Re-apply the latest .ai/ scaffold, refresh folder README blocks, prune stale folders, and resync convention blocks
+  sync           Re-apply the latest .ai/ scaffold, refresh folder README blocks, remove unknown folders nobody wrote anything in, and resync convention blocks
   doctor         Diagnose the .ai/ structure (read-only)
   context        Print the effective .ai/ cascade (alias: resolve)
   archive        Move a file into archive/ with a YYYY-MM-DD_ prefix
@@ -43,10 +46,13 @@ Tool targets (init/wire):
   --all          All of the above
 
 Options:
-  --global       Write the convention block to user-level config (~/.claude, ~/.gemini, ~/.codex)
+  --global       Write the convention block to user-level config (~/.claude, ~/.gemini, ~/.codex);
+                 with sync, update the rules there where they are already present
   --no-md        (init) Scaffold only: create .ai/ + READMEs, no MD or settings
   --no-plans     Don't set plansDirectory to .ai/plans
   --dry-run      Preview all changes without writing anything
+  --recursive    (sync, doctor) Cover every project in or below the current folder
+  --yes          (sync --recursive) Update without asking
   --retain       (archive) Mark the archived file _retain (exempt from prune)
   --force        (prune) Actually delete (prune previews by default)
   --days N       (prune) Retention window in days (default 90)
@@ -56,6 +62,7 @@ Options:
   -h, --help     Show this help and exit
   -V, --version  Show version and exit
 
+doctor checks npm for a newer release; DOT_AI_NO_UPDATE_CHECK=1 turns that off.
 With no command and a TTY, runs 'init' interactively.`);
 }
 
@@ -77,7 +84,7 @@ function parseFlags(args) {
     else if (a === '--no-md') { noMd = true; anyFlag = true; }
     else if (a === '--no-plans') { noPlans = true; }
     else if (a === '--dry-run') { dryRun = true; }
-    else { console.error(`Unknown option: ${a}`); process.exit(2); }
+    else { log(`Unknown option: ${a}`); process.exit(2); }
   }
   return { want, anyFlag, noPlans, noMd, dryRun };
 }
@@ -91,8 +98,9 @@ async function promptForWiring(want) {
   };
   const tag = (t) => (global[t] ? ' (already global)' : '');
   if (global.claude || global.gemini || global.codex) {
-    console.error('\nTools marked "(already global)" already load the convention from your user config —');
-    console.error('local wiring is only needed to commit it into a shared/public repo.');
+    log('');
+    log('Tools marked "(already global)" already load the convention from your user config —');
+    log('local wiring is only needed to commit it into a shared/public repo.');
   }
   const ans = await ask(
     '\nWire the convention into which agent config files?\n' +
@@ -126,7 +134,7 @@ function refuseInsideAiLayer() {
     } catch (e) { /* ignore an unresolvable $PWD */ }
   }
   if (!candidates.some((c) => path.basename(c) === '.ai')) return;
-  console.error("Error: you're inside a .ai/ layer — run from its parent directory (for ~/.ai: cd ~).");
+  log("Error: you're inside a .ai/ layer — run from its parent directory (for ~/.ai: cd ~).");
   process.exit(2);
 }
 
@@ -134,7 +142,7 @@ async function runInit(args) {
   const { want, anyFlag, noPlans, noMd, dryRun } = parseFlags(args);
 
   if (noMd && (want.claude || want.gemini || want.codex || want.global)) {
-    console.error('Error: --no-md cannot be combined with --claude/--gemini/--codex/--all/--global.');
+    log('Error: --no-md cannot be combined with --claude/--gemini/--codex/--all/--global.');
     process.exit(2);
   }
 
@@ -147,12 +155,12 @@ async function runInit(args) {
   if (!anyFlag && !noMd && process.stdin.isTTY) {
     await promptForWiring(want);
   } else if (!anyFlag && !noMd) {
-    console.error('No tty and no flags — scaffolding only; re-run with --claude/--gemini/--codex/--all to wire config.');
+    log('No tty and no flags — scaffolding only; re-run with --claude/--gemini/--codex/--all to wire config.');
   }
 
   if (want.global && !want.claude && !want.gemini && !want.codex) {
-    console.error('Note: --global has no effect without a tool flag (--claude/--gemini/--codex/--all).');
-    console.error('Re-run with a tool flag to write to the global config.');
+    log('Note: --global has no effect without a tool flag (--claude/--gemini/--codex/--all).');
+    log('Re-run with a tool flag to write to the global config.');
   }
 
   // Plans setting: default-yes for flagged/non-interactive; prompt on interactive.
@@ -174,7 +182,7 @@ async function runWire(args) {
   if (!want.claude && !want.gemini && !want.codex) {
     if (process.stdin.isTTY) await promptForWiring(want);
     if (!want.claude && !want.gemini && !want.codex) {
-      console.error('wire: nothing to do — pass --claude/--gemini/--codex/--all.');
+      log('wire: nothing to do — pass --claude/--gemini/--codex/--all.');
       process.exit(2);
     }
   }
@@ -182,22 +190,33 @@ async function runWire(args) {
   wireCmd.run({
     want, instructionsPath: INSTRUCTIONS, dry: dryRun, wantPlans,
   });
-  console.error('Done.');
+  log('Done.');
 }
 
 async function runSync(args) {
-  let dryRun = false, isGlobal = false;
+  let dryRun = false, isGlobal = false, recursive = false, yes = false;
   for (const a of args) {
     if (a === '--dry-run') dryRun = true;
     else if (a === '--global') isGlobal = true;
-    else { console.error(`Unknown option: ${a}`); process.exit(2); }
+    else if (a === '--recursive') recursive = true;
+    else if (a === '--yes') yes = true;
+    else { log(`Unknown option: ${a}`); process.exit(2); }
   }
+  if (yes && !recursive) { log('--yes only applies to sync --recursive'); process.exit(2); }
   refuseInsideAiLayer();
-  syncCmd.run({
+  if (recursive) {
+    process.exitCode = await recursiveCmd.sync({
+      cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS,
+      dry: dryRun, yes, global: isGlobal, isTTY: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+    });
+    return;
+  }
+  const { status } = syncCmd.run({
     cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS,
     dry: dryRun, global: isGlobal,
   });
-  console.error('Done.');
+  if (status === 'newer') { process.exitCode = 1; return; }
+  log('Done.');
 }
 
 async function runArchive(args) {
@@ -205,9 +224,9 @@ async function runArchive(args) {
   for (const a of args) {
     if (a === '--retain') retain = true;
     else if (a === '--dry-run') dryRun = true;
-    else if (a.startsWith('-')) { console.error(`Unknown option: ${a}`); process.exit(2); }
+    else if (a.startsWith('-')) { log(`Unknown option: ${a}`); process.exit(2); }
     else if (target === null) target = a;
-    else { console.error(`archive: unexpected extra argument: ${a}`); process.exit(2); }
+    else { log(`archive: unexpected extra argument: ${a}`); process.exit(2); }
   }
   archiveCmd.run({ cwd: process.cwd(), target, retain, dry: dryRun });
 }
@@ -220,21 +239,27 @@ async function runPrune(args) {
     else if (a === '--dry-run') dryRun = true;
     else if (a === '--days') {
       const v = args[++i];
-      if (v === undefined || !/^\d+$/.test(v)) { console.error('prune: --days needs a non-negative integer.'); process.exit(2); }
+      if (v === undefined || !/^\d+$/.test(v)) { log('prune: --days needs a non-negative integer.'); process.exit(2); }
       days = parseInt(v, 10);
-    } else { console.error(`Unknown option: ${a}`); process.exit(2); }
+    } else { log(`Unknown option: ${a}`); process.exit(2); }
   }
   // --dry-run is the default; passing it explicitly just reaffirms non-destructive mode.
   pruneCmd.run({ cwd: process.cwd(), force: force && !dryRun, days, dry: !force || dryRun });
 }
 
 async function runDoctor(args) {
-  for (const a of args) { console.error(`Unknown option: ${a}`); process.exit(2); }
-  doctorCmd.run({ cwd: process.cwd() });
+  let recursive = false;
+  for (const a of args) {
+    if (a === '--recursive') recursive = true;
+    else { log(`Unknown option: ${a}`); process.exit(2); }
+  }
+  const opts = { cwd: process.cwd(), templateAiDir: TEMPLATE_AI, instructionsPath: INSTRUCTIONS };
+  if (recursive) process.exit(await recursiveCmd.doctor(opts));
+  await doctorCmd.run(opts);
 }
 
 async function runContext(args) {
-  for (const a of args) { console.error(`Unknown option: ${a}`); process.exit(2); }
+  for (const a of args) { log(`Unknown option: ${a}`); process.exit(2); }
   contextCmd.run({ cwd: process.cwd() });
 }
 
@@ -245,7 +270,7 @@ async function runPromote(args) {
     if (a === '--move' || a === '-m') move = true;
     else if (a === '--overwrite' || a === '-o') overwrite = true;
     else if (a.startsWith('--') || (a.startsWith('-') && a.length === 2 && !['-u', '-d', '-g'].includes(a))) {
-      console.error(`Unknown option: ${a}`); process.exit(2);
+      log(`Unknown option: ${a}`); process.exit(2);
     } else positional.push(a);
   }
   const [file, target] = positional;
@@ -257,11 +282,26 @@ async function runIndex(args) {
   for (const a of args) {
     if (a === '--dry-run') dryRun = true;
     else if (a === '--private') priv = true;
-    else if (a.startsWith('-')) { console.error(`Unknown option: ${a}`); process.exit(2); }
+    else if (a.startsWith('-')) { log(`Unknown option: ${a}`); process.exit(2); }
     else if (folder === null) folder = a;
-    else { console.error(`index: unexpected extra argument: ${a}`); process.exit(2); }
+    else { log(`index: unexpected extra argument: ${a}`); process.exit(2); }
   }
   indexCmd.run({ cwd: process.cwd(), templateAiDir: TEMPLATE_AI, folder, private: priv, dry: dryRun });
+}
+
+// Run init, wire or sync; a file-system error is one line and exit 1, not a stack trace.
+async function orFail(command, run, args) {
+  let wrote = () => false;
+  try {
+    const cwd = process.cwd();
+    const settings = [wiring.CLAUDE_SETTINGS, wiring.GEMINI_SETTINGS].map((f) => path.join(cwd, f));
+    wrote = watchWrites([...syncCmd.localConfigFiles(cwd), ...syncCmd.globalConfigFiles(), ...settings], path.join(cwd, '.ai'));
+    await run(args);
+  } catch (e) {
+    if (!isFileError(e)) throw e;
+    log(`${command}: ${failureText(e.message, wrote())}`);
+    process.exitCode = 1;
+  }
 }
 
 async function main() {
@@ -273,9 +313,9 @@ async function main() {
   const first = argv[0];
   if (first && SUBCOMMANDS.has(first)) {
     const rest = argv.slice(1);
-    if (first === 'init') return runInit(rest);
-    else if (first === 'wire') return runWire(rest);
-    else if (first === 'sync') return runSync(rest);
+    if (first === 'init') return orFail('init', runInit, rest);
+    else if (first === 'wire') return orFail('wire', runWire, rest);
+    else if (first === 'sync') return orFail('sync', runSync, rest);
     else if (first === 'archive') return runArchive(rest);
     else if (first === 'prune') return runPrune(rest);
     else if (first === 'doctor') return runDoctor(rest);
@@ -284,15 +324,15 @@ async function main() {
     else if (first === 'index') return runIndex(rest);
   }
   if (first && !first.startsWith('-')) {
-    console.error(`Unknown command: ${first}`);
+    log(`Unknown command: ${first}`);
     process.exit(2);
   }
   // No subcommand: legacy/bare behavior → init.
-  return runInit(argv);
+  return orFail('init', runInit, argv);
 }
 
 if (require.main === module) {
-  main().catch((e) => { console.error(e); process.exit(1); });
+  main().catch((e) => { logError(e); process.exit(1); });
 } else {
   // Preserve the module API the tests depend on.
   module.exports = {

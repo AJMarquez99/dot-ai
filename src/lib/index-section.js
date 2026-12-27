@@ -6,7 +6,6 @@ const fs = require('fs');
 // standard) or, in hand-written READMEs, a bullet list. We only ever ADD entries.
 const HEADING_RE = /^## Index\b.*$/m;
 const SEP_RE = /^\|[\s:|-]+$/;
-const LINK_RE = /\]\(([^)\s]+)\)/;
 const TICK_RE = /`([^`]+)`/;
 const TABLE_HEADER = '| File | Answers |\n|---|---|';
 const PLACEHOLDER = 'TODO: describe';
@@ -14,6 +13,19 @@ const LOCAL_MARK = '(local)';
 const LOCAL_CELL_RE = /^\s*`[^`]+`\s*\(local\)\s*$/;
 const LOCAL_BULLET_RE = /^[-*] `[^`]+`\s*\(local\)/;
 const SKIP = new Set(['README.md', '_README.md']);
+
+// The target of the first `](target)` in `line`, or null. As /\]\(([^)\s]+)\)/ finds
+// it, but without looking at the same text again for each `](`.
+function linkTarget(line) {
+  const stop = /[)\s]/g;
+  for (let at = line.indexOf(']('); at !== -1; at = line.indexOf('](', stop.lastIndex)) {
+    stop.lastIndex = at + 2;
+    const m = stop.exec(line);
+    if (!m) return null;
+    if (m[0] === ')' && m.index > at + 2) return line.slice(at + 2, m.index);
+  }
+  return null;
+}
 
 // Top-level entries of a folder split by visibility; dirs carry a trailing '/'.
 // Hidden entries (.gitignore, .DS_Store, …) are never indexed.
@@ -38,7 +50,11 @@ function findSection(text) {
 }
 
 function normalizeRef(ref) {
-  let r = ref.replace(/^\.\//, '').replace(/#.*$/, '');
+  let r = ref.replace(/^\.\//, '');
+  // Cut the #fragment: up to the end, so only one after the last line break counts.
+  const lineStart = Math.max(...['\n', '\r', '\u2028', '\u2029'].map((c) => r.lastIndexOf(c))) + 1;
+  const hash = r.indexOf('#', lineStart);
+  if (hash !== -1) r = r.slice(0, hash);
   try { r = decodeURIComponent(r); } catch { /* keep as written */ }
   if (r.endsWith('/README.md')) r = r.slice(0, -'README.md'.length);
   return r;
@@ -61,15 +77,16 @@ function parseSection(body) {
       // Entry = first column's link/backticked name; else the first link anywhere in
       // the row. Backticks outside column 1 are description text, never entries.
       const col1 = line.split('|')[1] || '';
-      const c1 = col1.match(LINK_RE) || col1.match(TICK_RE);
-      const lm = line.match(LINK_RE);
-      if (c1) add(normalizeRef(c1[1]), LOCAL_CELL_RE.test(col1), LINK_RE.test(col1), line);
-      else if (lm) add(normalizeRef(lm[1]), false, true, line);
+      const link1 = linkTarget(col1);
+      const first = link1 || (col1.match(TICK_RE) || [])[1];
+      const anywhere = first ? null : linkTarget(line);
+      if (first) add(normalizeRef(first), LOCAL_CELL_RE.test(col1), Boolean(link1), line);
+      else if (anywhere) add(normalizeRef(anywhere), false, true, line);
     } else if (/^[-*] /.test(line)) {
       if (style === 'empty') style = 'bullets';
-      const lk = line.match(LINK_RE);
-      const m = lk || line.match(TICK_RE);
-      if (m) add(normalizeRef(m[1]), LOCAL_BULLET_RE.test(line), Boolean(lk), line);
+      const link = linkTarget(line);
+      const ref = link || (line.match(TICK_RE) || [])[1];
+      if (ref) add(normalizeRef(ref), LOCAL_BULLET_RE.test(line), Boolean(link), line);
     }
   });
   return { style, refs, entries };
@@ -100,7 +117,7 @@ function addEntries(text, names, opts = {}) {
   const sec = findSection(text);
   if (!sec) {
     const rows = names.map((n) => row(n, 'table', hasReadme, isLocal(n))).join('\n');
-    return `${text.replace(/\s*$/, '')}\n\n## Index\n\n${TABLE_HEADER}\n${rows}\n`;
+    return `${text.trimEnd()}\n\n## Index\n\n${TABLE_HEADER}\n${rows}\n`;
   }
   const lines = text.slice(sec.bodyStart, sec.end).split('\n');
   const { style } = parseSection(lines.join('\n'));
@@ -124,7 +141,8 @@ function privateSeed() {
     'never appear in the committed `README.md`.\n\n## Index\n\n' + TABLE_HEADER + '\n';
 }
 
-const topOf = (ref) => ref.replace(/\/+$/, '').split('/')[0];
+// The first part of a path; '' if it starts with '/'.
+const topOf = (ref) => ref.split('/', 1)[0];
 
 // Findings for one index file, shared by `index` (reports) and `doctor` (checks).
 // Pure: filesystem and git answers are injected.
@@ -147,5 +165,5 @@ function auditIndex({ text, entries, exists, ignored = new Set(), isPublic }) {
 
 module.exports = {
   TABLE_HEADER, PLACEHOLDER, LOCAL_MARK, listEntries, findSection, parseSection, listedRefs, addEntries,
-  privateSeed, topOf, auditIndex,
+  privateSeed, topOf, auditIndex, linkTarget, normalizeRef,
 };

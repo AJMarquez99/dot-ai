@@ -49,6 +49,14 @@ committed, with in-flight scratch kept local via `_`.
 - **By hand:** copy [`template/.ai/`](./template/.ai) into your project and paste
   [`agent-instructions.md`](./agent-instructions.md) into your `CLAUDE.md` / `GEMINI.md` / `AGENTS.md`.
 
+## Updating
+
+The managed text carries a version line, and `dot-ai sync` brings a project up to date (see the
+[README](./README.md#updating)). A `.ai/` that is itself a link, and a linked folder or README inside
+one, are left alone by `init`, `sync` and `install.sh`, since a link can point anywhere: run dot-ai
+where the real folder is, or, if that isn't named `.ai`, make `.ai` the real folder and link the other
+place to it. Managed text with newer rules than the running version is never replaced.
+
 ## Nested cascade & global `~/.ai/`
 
 `.ai/` directories compose. When an agent works in a directory, every `.ai/` from the current

@@ -1,4 +1,6 @@
 <!-- BEGIN .ai-folder -->
+<!-- .ai-version 1.3.1 -->
+
 # archive/
 
 **Historical records.** Completed plans, outdated knowledge, superseded guidelines.
@@ -10,4 +12,5 @@
 - Review periodically and purge expired items.
 
 **Loading:** not auto-loaded and not indexed — the date-stamped filenames are the index.
+
 <!-- END .ai-folder -->

@@ -1,4 +1,6 @@
 <!-- BEGIN .ai-folder -->
+<!-- .ai-version 1.3.1 -->
+
 # templates/
 
 **Answers: what to start from.** Blank scaffolds to copy & fill — PRs, issues, docs, code.
@@ -6,6 +8,7 @@
 Distinct from `data/` (concrete values consumed as-is, not scaffolds).
 
 **Loading:** consulted on-task via this index — not auto-loaded.
+
 <!-- END .ai-folder -->
 
 ## Index

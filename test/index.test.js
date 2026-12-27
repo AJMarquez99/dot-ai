@@ -138,7 +138,7 @@ fs.rmSync(K(d, 'README.md'));
 index(d, ['knowledge']);
 check('a missing README is seeded from the template, then indexed', () => {
   const t = read(K(d, 'README.md'));
-  assert.ok(t.startsWith('<!-- BEGIN .ai-folder -->\n# knowledge/'), t);
+  assert.ok(/^<!-- BEGIN \.ai-folder -->\n<!-- \.ai-version \S+ -->\n\n# knowledge\//.test(t), t);
   assert.ok(t.includes('| [a.md](a.md) | TODO: describe |'));
 });
 
@@ -186,7 +186,7 @@ put(path.join(d, '.ai', 'skills', 'a.md'));
 index(d, ['skills']);
 check('seeding an optional folder with no own template substitutes its name in the heading', () => {
   const t = read(path.join(d, '.ai', 'skills', 'README.md'));
-  assert.ok(t.startsWith('<!-- BEGIN .ai-folder -->\n# skills/'), t);
+  assert.ok(/^<!-- BEGIN \.ai-folder -->\n<!-- \.ai-version \S+ -->\n\n# skills\//.test(t), t);
   assert.ok(!t.includes('<folder>'), t);
 });
 
@@ -281,7 +281,7 @@ for (const opt of ['skills', 'agents']) {
   index(d, [opt]);
   check(`seeded ${opt}/README.md has a real Answers line and no placeholders`, () => {
     const t = read(path.join(d, '.ai', opt, 'README.md'));
-    assert.ok(t.startsWith(`<!-- BEGIN .ai-folder -->\n# ${opt}/`), t);
+    assert.ok(new RegExp(`^<!-- BEGIN \\.ai-folder -->\\n<!-- \\.ai-version \\S+ -->\\n\\n# ${opt}/`).test(t), t);
     assert.ok(!PLACEHOLDER_RE.test(t), t);
     assert.ok(/\*\*Answers: what (codified workflows|agent definitions) exist\.\*\*/.test(t), t);
   });
